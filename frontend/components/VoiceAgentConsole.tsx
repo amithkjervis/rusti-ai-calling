@@ -73,10 +73,16 @@ export function VoiceAgentConsole() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
-  const languages = useMemo(
-    () => voiceConfig?.supported_languages ?? FALLBACK_LANGUAGES,
-    [voiceConfig]
-  );
+  const languages = useMemo(() => {
+    const base = voiceConfig?.supported_languages ?? FALLBACK_LANGUAGES;
+    if (base.some((lang) => lang.code === "auto")) {
+      return base;
+    }
+    return [
+      { code: "auto", label: "Auto Switch", native_label: "EN / ಕನ್ನಡ / हिन्दी" },
+      ...base,
+    ];
+  }, [voiceConfig]);
 
   const isSessionActive =
     connectionState === "authenticating" ||

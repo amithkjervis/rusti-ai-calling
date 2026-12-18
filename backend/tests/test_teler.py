@@ -989,3 +989,42 @@ def test_teler_type_status_envelope_form_flow_and_400_diagnostics(
     warn_logs = "\n".join(r.getMessage() for r in caplog.records)
     assert "Teler webhook rejected malformed JSON" in warn_logs
     assert "+919999999999" not in warn_logs
+
+
+def test_out_of_order_status_webhook_does_not_regress_terminal_status(tmp_path: Path) -> None:
+    """Late non-terminal callbacks must never overwrite call.completed backward."""
+    app, _settings, db_url = _make_teler_app(tmp_path)
+    completed_body = json.dumps(
+        {
+            "id": "evt_done_1",
+            "type": "call.completed",
+            "call_id": "cs_order_1",
+            "duration_seconds": 42,
+        }
+    ).encode("utf-8")
+    late_init_body = json.dumps(
+        {
+            "id": "evt_late_init_1",
+            "type": "call.initiated",
+            "call_id": "cs_order_1",
+        }
+    ).encode("utf-8")
+
+    with TestClient(app) as client:
+        r1 = client.post(
+            "/api/telephony/teler/status",
+            content=completed_body,
+            headers=_sign_teler_webhook(completed_body),
+        )
+        r2 = client.post(
+            "/api/telephony/teler/status",
+            content=late_init_body,
+            headers=_sign_teler_webhook(late_init_body),
+        )
+
+    assert r1.status_code == 200
+    assert r2.status_code == 200
+    rec = get_call_store(db_url).get_call_by_provider_id("cs_order_1")
+    assert rec is not None
+    assert rec.status == "call.completed"
+    assert rec.duration_secs == 42

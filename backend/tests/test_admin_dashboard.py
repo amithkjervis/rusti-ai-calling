@@ -299,3 +299,44 @@ def test_immediate_call_do_not_call_and_events_listing(tmp_path: Path) -> None:
         9,
         21,
     ) is False
+
+
+def test_stale_dispatching_recovery_and_live_sandbox_flag(tmp_path: Path) -> None:
+    """Stale dispatching rows recover to scheduled on startup and obey live sandbox setting."""
+    from sqlalchemy import update
+    from app.database.engine import SCHEDULED_CALLS, get_cached_engine
+
+    mock_calls: list[dict] = []
+    _app, settings, db_url, mock_client, _ = _make_admin_app(
+        tmp_path,
+        sandbox_only=False,
+        mock_calls=mock_calls,
+    )
+    store = get_call_store(db_url)
+    job = store.create_scheduled_call(
+        to_number="+919988776655",
+        customer_name="Kiran",
+        language="auto",
+        scheduled_for=datetime.now(timezone.utc) - timedelta(seconds=10),
+        trigger_source="manual",
+        context_note="Follow up",
+        consent_granted=True,
+        is_sandbox=True,
+    )
+    claimed = store.claim_due_scheduled_calls()
+    assert len(claimed) == 1
+
+    # Simulate stale dispatching timestamp from before server restart
+    engine, _ = get_cached_engine(db_url)
+    stale_iso = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+    with engine.begin() as conn:
+        conn.execute(
+            update(SCHEDULED_CALLS)
+            .where(SCHEDULED_CALLS.c.job_id == job.job_id)
+            .values(updated_at=stale_iso)
+        )
+
+    assert store.recover_stale_dispatching_calls(stale_after_secs=120) == 1
+    scheduler = CallScheduler(settings, client=mock_client)
+    assert asyncio.run(scheduler.process_due_calls_once()) == 1
+    assert len(mock_calls) == 1

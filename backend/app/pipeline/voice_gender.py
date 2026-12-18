@@ -27,6 +27,7 @@ _FEMALE_MIN_HZ = 180.0
 _MIN_RMS_INT16 = 350.0
 _MIN_PERIODICITY = 0.45
 _ANALYSIS_WINDOW_SECS = 0.035
+_DEFAULT_BOT_ECHO_COOLDOWN_SECS = 0.40
 
 
 def estimate_pitch_hz(
@@ -114,6 +115,7 @@ class CallerGenderVoiceSyncProcessor(FrameProcessor):
         female_voice: str = "priya",
         min_voiced_frames: int = 4,
         turn_reset_gap_secs: float = 1.0,
+        bot_echo_cooldown_secs: float = _DEFAULT_BOT_ECHO_COOLDOWN_SECS,
     ) -> None:
         super().__init__()
         self._current_voice = initial_voice
@@ -121,6 +123,7 @@ class CallerGenderVoiceSyncProcessor(FrameProcessor):
         self._female_voice = female_voice
         self._min_voiced_frames = min_voiced_frames
         self._turn_reset_gap_secs = turn_reset_gap_secs
+        self._bot_echo_cooldown_secs = max(0.0, bot_echo_cooldown_secs)
 
         self._pcm_buffer = bytearray()
         self._buffer_sample_rate: int = 16000
@@ -128,6 +131,7 @@ class CallerGenderVoiceSyncProcessor(FrameProcessor):
         self._pitch_history: deque[float] = deque(maxlen=12)
         self._last_voiced_at: float | None = None
         self._bot_speaking: bool = False
+        self._bot_stopped_at: float | None = None
 
     def _clear_audio_buffers(self) -> None:
         self._pcm_buffer.clear()
@@ -137,12 +141,18 @@ class CallerGenderVoiceSyncProcessor(FrameProcessor):
 
         if isinstance(frame, BotStartedSpeakingFrame):
             self._bot_speaking = True
+            self._bot_stopped_at = None
             self._clear_audio_buffers()
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
+            self._bot_stopped_at = time.monotonic()
             self._clear_audio_buffers()
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
-            if not self._bot_speaking:
+            in_echo_cooldown = (
+                self._bot_stopped_at is not None
+                and (time.monotonic() - self._bot_stopped_at) < self._bot_echo_cooldown_secs
+            )
+            if not self._bot_speaking and not in_echo_cooldown:
                 await self._handle_input_audio(frame)
 
         await self.push_frame(frame, direction)

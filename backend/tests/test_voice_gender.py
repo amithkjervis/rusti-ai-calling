@@ -78,6 +78,7 @@ def test_caller_gender_switches_ai_voice_dynamically_and_blocks_bot_echo() -> No
             female_voice="priya",
             min_voiced_frames=4,
             turn_reset_gap_secs=0.12,
+            bot_echo_cooldown_secs=0.05,
         )
         collector = _FrameCollector()
         pipeline = Pipeline([processor, collector])
@@ -87,12 +88,15 @@ def test_caller_gender_switches_ai_voice_dynamically_and_blocks_bot_echo() -> No
         async def _drive() -> None:
             await asyncio.sleep(0.05)
 
-            # While bot is speaking, even female-pitched echo must be ignored
+            # While bot is speaking AND during post-stop echo cooldown, female-pitched echo must be ignored
             await worker.queue_frames([BotStartedSpeakingFrame()])
             for _ in range(5):
                 await worker.queue_frames([InputAudioRawFrame(female_chunk, sample_rate=16000, num_channels=1)])
             await worker.queue_frames([BotStoppedSpeakingFrame()])
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.01)
+            for _ in range(5):
+                await worker.queue_frames([InputAudioRawFrame(female_chunk, sample_rate=16000, num_channels=1)])
+            await asyncio.sleep(0.06)
 
             # Male caller speaks -> switches AI to female ('priya')
             for _ in range(5):

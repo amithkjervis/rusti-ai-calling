@@ -80,7 +80,7 @@ class CallScheduler:
                     record=False,
                     trigger_source=job.trigger_source,
                     context_note=job.context_note,
-                    enforce_sandbox_only=job.is_sandbox or self._settings.teler_sandbox_only,
+                    enforce_sandbox_only=self._settings.teler_sandbox_only,
                 )
                 store.complete_scheduled_call(
                     job.job_id,
@@ -121,7 +121,13 @@ class CallScheduler:
                 continue
 
     def start(self) -> None:
-        """Start the background scheduler loop if not already running."""
+        """Recover any stranded dispatching jobs and start the background scheduler loop."""
+        try:
+            recovered = get_call_store(self._settings.database_url).recover_stale_dispatching_calls()
+            if recovered:
+                logger.info("Recovered %s stale dispatching scheduled call(s) on startup", recovered)
+        except Exception as exc:
+            logger.warning("Failed to check stale dispatching calls on startup: %s", exc)
         if self._task is None or self._task.done():
             self._stop_event.clear()
             self._task = asyncio.create_task(self._run_loop())

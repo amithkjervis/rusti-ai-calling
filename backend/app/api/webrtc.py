@@ -181,7 +181,7 @@ class WebRTCSessionManager:
         self._active_sessions.clear()
 
 
-webrtc_manager = WebRTCSessionManager()
+webrtc_manager = WebRTCSessionManager(ice_server_urls=get_settings().ice_server_urls)
 
 
 def _missing_configuration(settings: Settings) -> list[str]:

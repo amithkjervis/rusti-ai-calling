@@ -29,6 +29,29 @@ def mask_phone_number(phone: str) -> str:
     return f"{'*' * max(4, len(cleaned) - 4)}{cleaned[-4:]}"
 
 
+_CALL_STATUS_RANK: dict[str, int] = {
+    "queued": 10,
+    "initiated": 20,
+    "call.initiated": 20,
+    "flow_requested": 30,
+    "ringing": 35,
+    "call.answered": 40,
+    "stream.initiated": 45,
+    "streaming": 50,
+    "completed": 100,
+    "call.completed": 100,
+    "failed": 100,
+    "call.failed": 100,
+}
+
+
+def _should_advance_call_status(current_status: str, new_status: str) -> bool:
+    """Prevent late out-of-order webhooks from regressing streaming or terminal states."""
+    curr_rank = _CALL_STATUS_RANK.get(current_status.strip().lower(), 0)
+    new_rank = _CALL_STATUS_RANK.get(new_status.strip().lower(), 60)
+    return new_rank >= curr_rank
+
+
 def hash_phone_number(phone: str) -> str:
     """Return SHA-256 hex digest of normalized E.164 phone number."""
     return hashlib.sha256(phone.strip().encode("utf-8")).hexdigest()
@@ -530,11 +553,13 @@ class SQLiteCallStore:
                     .first()
                 )
                 if existing_call is not None:
+                    current_status = str(existing_call["status"] or "")
+                    next_status = status if _should_advance_call_status(current_status, status) else current_status
                     conn.execute(
                         update(TELER_CALLS)
                         .where(TELER_CALLS.c.provider_call_id == provider_call_id)
                         .values(
-                            status=status,
+                            status=next_status,
                             duration_secs=func.coalesce(duration_secs, TELER_CALLS.c.duration_secs),
                             updated_at=now_iso,
                         )
@@ -887,6 +912,23 @@ class SQLiteCallStore:
                             )
                         )
                 return claimed
+
+    def recover_stale_dispatching_calls(self, *, stale_after_secs: int = 120) -> int:
+        """Reset scheduled jobs stranded in 'dispatching' after an unexpected server restart."""
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        cutoff_iso = (now - timedelta(seconds=max(10, stale_after_secs))).isoformat()
+        with self._lock:
+            with self._engine.begin() as conn:
+                res = conn.execute(
+                    update(SCHEDULED_CALLS)
+                    .where(
+                        SCHEDULED_CALLS.c.status == "dispatching",
+                        SCHEDULED_CALLS.c.updated_at <= cutoff_iso,
+                    )
+                    .values(status="scheduled", updated_at=now_iso)
+                )
+                return int(res.rowcount or 0)
 
     def complete_scheduled_call(
         self,
