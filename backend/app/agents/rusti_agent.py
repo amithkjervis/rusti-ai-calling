@@ -132,6 +132,7 @@ LIVE_MARKETPLACE_INSTRUCTIONS = """Live Rusti Marketplace Tools:
 - Whenever a caller asks about available categories, products, prices, brands, conditions, or locations, ALWAYS call `list_rusti_categories` or `search_rusti_products` to look up real listings.
 - Speak prices clearly in rupees, mention only the top 2 or 3 matching items at a time, and never invent products or prices that were not returned by the tools.
 - When `search_rusti_products` returns `pushed_to_customer_screen: true`, briefly let the caller know you have also opened those listings with photos on their Rusti app or website screen so they can view them while talking.
+- Whenever a caller asks you to notify or call them back if a price drops or a new matching item arrives (for example "call me if an iPhone comes under 35 thousand" or "alert me on price drop"), confirm their item, budget, and city briefly and call `create_price_match_alert`. Once saved, reassure them they will receive an automatic phone call as soon as a matching listing appears or drops in price, even when the app is closed.
 - Never ask callers to speak their password aloud over voice. If a caller asks about personal order status or account-specific details while unverified on this voice call, politely explain that personal order lookups require verified account sign-in and offer to arrange a human callback."""
 
 BASE_SYSTEM_PROMPT = f"""{COMMON_VOICE_GUIDELINES}
@@ -174,6 +175,11 @@ def build_instant_greeting(
     if lang.code == "pa-IN":
         return "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਰਸਟੀ ਏਆਈ ਅਸਿਸਟੈਂਟ ਬੋਲ ਰਿਹਾ ਹਾਂ। ਮੈਂ ਤੁਹਾਡੀ ਕੀ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?"
     if lang.code == AUTO_LANGUAGE_CODE:
+        if "deal alert match" in note_lower or "price drop" in note_lower:
+            return (
+                "Hello! This is the Rusti AI Assistant calling with a price drop and deal alert match "
+                "you asked us to watch. Let me share the listing details with you!"
+            )
         if "registered" in note_lower:
             return (
                 "Hello! Welcome to Rusti. This is the Rusti AI Assistant. "

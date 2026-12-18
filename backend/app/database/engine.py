@@ -6,6 +6,7 @@ from urllib.parse import unquote
 
 from sqlalchemy import (
     Column,
+    Float,
     Index,
     Integer,
     MetaData,
@@ -110,6 +111,33 @@ DO_NOT_CALL = Table(
     Column("reason", String(250), nullable=True),
     Column("created_at", String(64), nullable=False),
 )
+
+DEAL_ALERTS = Table(
+    "deal_alerts",
+    METADATA,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("alert_id", String(64), nullable=False, unique=True),
+    Column("to_number", String(32), nullable=False),
+    Column("to_number_sha256", String(64), nullable=False),
+    Column("to_number_masked", String(32), nullable=False),
+    Column("customer_name", String(128), nullable=True),
+    Column("language", String(32), nullable=False, server_default="auto"),
+    Column("query", String(200), nullable=False),
+    Column("category_slug", String(80), nullable=True),
+    Column("location", String(120), nullable=True),
+    Column("max_price", Float, nullable=True),
+    Column("status", String(32), nullable=False, server_default="active"),
+    Column("trigger_count", Integer, nullable=False, server_default="0"),
+    Column("matched_product_id", String(128), nullable=True),
+    Column("matched_product_title", String(250), nullable=True),
+    Column("matched_price", Float, nullable=True),
+    Column("matched_job_id", String(64), nullable=True),
+    Column("last_triggered_at", String(64), nullable=True),
+    Column("source", String(32), nullable=False, server_default="voice_call"),
+    Column("created_at", String(64), nullable=False),
+    Column("updated_at", String(64), nullable=False),
+)
+Index("ix_deal_alerts_status_sha256", DEAL_ALERTS.c.status, DEAL_ALERTS.c.to_number_sha256)
 
 
 def detect_database_dialect(database_url: str) -> str:

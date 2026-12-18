@@ -9,12 +9,21 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from app.agents import resolve_language_config
 from app.api.teler import get_teler_client
 from app.config import Settings, get_settings
-from app.database import StoredScheduledCall, StoredTelerCall, get_call_store, get_event_store
+from app.database import (
+    StoredDealAlert,
+    StoredScheduledCall,
+    StoredTelerCall,
+    get_call_store,
+    get_event_store,
+)
 from app.schemas.admin import (
     AdminActivityEventListResponse,
     AdminActivityEventSchema,
     AdminCallListResponse,
     AdminCallRecordSchema,
+    AdminDealAlertCreateRequest,
+    AdminDealAlertListResponse,
+    AdminDealAlertSchema,
     AdminOptOutCreateRequest,
     AdminOptOutListResponse,
     AdminOptOutSchema,
@@ -117,6 +126,7 @@ async def admin_overview(settings: Settings = Depends(get_settings)) -> AdminOve
         active_calls=counts["active_calls"],
         scheduled_pending=counts["scheduled_pending"],
         opt_outs=counts["opt_outs"],
+        active_alerts=counts.get("active_alerts", 0),
         total_events=event_store.count_events(),
         sandbox_only=settings.teler_sandbox_only,
         teler_ready=settings.has_teler_telephony,
@@ -381,3 +391,108 @@ async def admin_remove_opt_out(
     if not removed:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Opt-out entry not found.")
     return {"removed": True}
+
+
+def _to_deal_alert_schema(alert: StoredDealAlert) -> AdminDealAlertSchema:
+    return AdminDealAlertSchema(
+        alert_id=alert.alert_id,
+        to_number_masked=alert.to_number_masked,
+        to_number_sha256=alert.to_number_sha256,
+        customer_name=alert.customer_name,
+        language=alert.language,
+        query=alert.query,
+        category_slug=alert.category_slug,
+        location=alert.location,
+        max_price=alert.max_price,
+        status=alert.status,
+        trigger_count=alert.trigger_count,
+        matched_product_id=alert.matched_product_id,
+        matched_product_title=alert.matched_product_title,
+        matched_price=alert.matched_price,
+        matched_job_id=alert.matched_job_id,
+        last_triggered_at=alert.last_triggered_at,
+        source=alert.source,
+        created_at=alert.created_at,
+        updated_at=alert.updated_at,
+    )
+
+
+@router.get("/alerts", response_model=AdminDealAlertListResponse, summary="List Price Drop & Match Deal Alerts")
+async def admin_list_deal_alerts(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    status_filter: str | None = Query(default=None, alias="status"),
+    settings: Settings = Depends(get_settings),
+) -> AdminDealAlertListResponse:
+    """Return paginated Price Drop & Match Deal Alerts (masked phone numbers only)."""
+    call_store = get_call_store(settings.database_url)
+    rows, total = call_store.list_deal_alerts(
+        limit=limit,
+        offset=offset,
+        status_filter=status_filter,
+    )
+    return AdminDealAlertListResponse(
+        alerts=[_to_deal_alert_schema(r) for r in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post(
+    "/alerts",
+    response_model=AdminDealAlertSchema,
+    status_code=status.HTTP_201_CREATED,
+    summary="Create a manual Price Drop & Match Deal Alert",
+)
+async def admin_create_deal_alert(
+    payload: AdminDealAlertCreateRequest,
+    settings: Settings = Depends(get_settings),
+) -> AdminDealAlertSchema:
+    """Register an active buyer Deal Alert from the admin dashboard."""
+    try:
+        lang = resolve_language_config(payload.language)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
+    call_store = get_call_store(settings.database_url)
+    try:
+        alert, _created = call_store.create_deal_alert(
+            to_number=payload.to_number,
+            query=payload.query,
+            customer_name=payload.customer_name,
+            language=lang.code,
+            category_slug=payload.category_slug,
+            location=payload.location,
+            max_price=payload.max_price,
+            source="admin_manual",
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
+
+    logger.info(
+        "Created manual deal alert (alert_id=%s, language=%s, max_price=%s)",
+        alert.alert_id,
+        alert.language,
+        alert.max_price,
+    )
+    return _to_deal_alert_schema(alert)
+
+
+@router.post(
+    "/alerts/{alert_id}/cancel",
+    response_model=AdminDealAlertSchema,
+    summary="Cancel an active Deal Alert",
+)
+async def admin_cancel_deal_alert(
+    alert_id: str,
+    settings: Settings = Depends(get_settings),
+) -> AdminDealAlertSchema:
+    """Cancel an active Deal Alert so future matching listings do not trigger callbacks."""
+    call_store = get_call_store(settings.database_url)
+    updated = call_store.cancel_deal_alert(alert_id)
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Deal alert not found.")
+    return _to_deal_alert_schema(updated)

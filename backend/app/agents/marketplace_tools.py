@@ -8,6 +8,8 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.services.llm_service import FunctionCallParams
 
 from app.config import Settings
+from app.database import get_call_store
+from app.schemas.teler import E164_PHONE_RE
 from app.services.rusti_marketplace import RustiMarketplaceClient, RustiMarketplaceError
 
 logger = logging.getLogger("rusti_calling.marketplace_tools")
@@ -58,8 +60,10 @@ def build_marketplace_tools(
     client: RustiMarketplaceClient | None = None,
     phone_sha256: str | None = None,
     call_id: str | None = None,
+    caller_phone: str | None = None,
+    caller_language: str | None = None,
 ) -> list[FunctionSchema]:
-    """Create read-only Rusti catalog FunctionSchemas with attached async handlers."""
+    """Create Rusti catalog lookup and Price Drop / Match Deal Alert FunctionSchemas."""
     resolved_client = client or RustiMarketplaceClient.from_settings(settings)
 
     async def list_rusti_categories(params: FunctionCallParams) -> None:
@@ -193,4 +197,122 @@ def build_marketplace_tools(
         handler=search_rusti_products,
     )
 
-    return [list_categories_tool, search_products_tool]
+    async def create_price_match_alert(params: FunctionCallParams) -> None:
+        args = params.arguments or {}
+        query = str(args.get("query") or "").strip()
+        category = str(args.get("category") or "").strip() or None
+        location = str(args.get("location") or "").strip() or None
+        customer_name = str(args.get("customer_name") or "").strip() or None
+        requested_lang = str(args.get("language") or caller_language or "auto").strip() or "auto"
+        raw_max_price = args.get("max_price")
+        raw_phone = str(args.get("phone_number") or "").strip()
+
+        resolved_phone = (caller_phone or raw_phone or "").strip()
+        if not resolved_phone or not E164_PHONE_RE.fullmatch(resolved_phone):
+            await params.result_callback(
+                {
+                    "saved": False,
+                    "error": (
+                        "Caller phone number is not available on this WebRTC session. "
+                        "Ask the caller for their 10-digit Indian phone number with +91 country code "
+                        "and confirm they want a callback alert, or use the Admin Dashboard Deal Alerts tab."
+                    ),
+                }
+            )
+            return
+
+        parsed_max: float | None = None
+        if raw_max_price is not None:
+            try:
+                parsed_max = float(raw_max_price)
+                if parsed_max <= 0:
+                    parsed_max = None
+            except (TypeError, ValueError):
+                parsed_max = None
+
+        call_store = get_call_store(settings.database_url)
+        try:
+            alert, created = call_store.create_deal_alert(
+                to_number=resolved_phone,
+                query=query or (category or ""),
+                customer_name=customer_name,
+                language=requested_lang,
+                category_slug=category,
+                location=location,
+                max_price=parsed_max,
+                source="voice_call",
+            )
+        except PermissionError as exc:
+            await params.result_callback({"saved": False, "error": str(exc)})
+            return
+        except ValueError as exc:
+            await params.result_callback({"saved": False, "error": str(exc)})
+            return
+
+        sandbox_notice: str | None = None
+        verified_to = (settings.teler_sandbox_verified_to_number or "").strip()
+        if settings.teler_sandbox_only and verified_to and resolved_phone != verified_to:
+            sandbox_notice = (
+                "Saved alert, though FreJun is currently in Sandbox mode so automated calls only "
+                "ring verified sandbox numbers until KYC is completed."
+            )
+
+        logger.info(
+            "Deal alert %s via voice call (alert_id=%s, masked=%s, max_price=%s)",
+            "created" if created else "reused",
+            alert.alert_id,
+            alert.to_number_masked,
+            alert.max_price,
+        )
+        await params.result_callback(
+            {
+                "saved": True,
+                "created": created,
+                "alert_id": alert.alert_id,
+                "query": alert.query,
+                "category": alert.category_slug,
+                "location": alert.location,
+                "max_price_inr": alert.max_price,
+                "to_number_masked": alert.to_number_masked,
+                "sandbox_notice": sandbox_notice,
+            }
+        )
+
+    create_alert_tool = FunctionSchema(
+        name="create_price_match_alert",
+        description=(
+            "Save an AI Price Drop & Match Deal Alert so Rusti automatically calls the buyer "
+            "back whenever a new matching listing is posted or an existing listing drops below "
+            "their target budget."
+        ),
+        properties={
+            "query": {
+                "type": "string",
+                "description": "Item keywords, brand, or model to watch (e.g. 'iPhone 13', 'Royal Enfield', 'gaming laptop').",
+            },
+            "max_price": {
+                "type": "number",
+                "description": "Maximum target price in Indian Rupees (e.g. 35000).",
+            },
+            "location": {
+                "type": "string",
+                "description": "Preferred city or area (e.g. 'Bengaluru', 'Mumbai').",
+            },
+            "category": {
+                "type": "string",
+                "description": "Optional category slug (e.g. 'mobiles', 'bikes', 'cars', 'electronics', 'furniture').",
+            },
+            "customer_name": {
+                "type": "string",
+                "description": "Optional caller name if mentioned.",
+            },
+            "phone_number": {
+                "type": "string",
+                "description": "Optional E.164 phone number (+91...) ONLY needed if the caller is on browser WebRTC and gives consent.",
+            },
+        },
+        required=["query"],
+        handler=create_price_match_alert,
+    )
+
+    return [list_categories_tool, search_products_tool, create_alert_tool]

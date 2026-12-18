@@ -1,6 +1,8 @@
 import type {
   AdminActivityEvent,
   AdminCallRecord,
+  AdminDealAlert,
+  AdminDealAlertCreatePayload,
   AdminOptOutEntry,
   AdminOverview,
   AdminScheduleCreatePayload,
@@ -112,5 +114,26 @@ export function addAdminOptOut(phoneNumber: string, reason?: string): Promise<Ad
 export function removeAdminOptOut(phoneSha256: string): Promise<{ removed: boolean }> {
   return adminFetch(`opt-outs/${encodeURIComponent(phoneSha256)}`, {
     method: "DELETE",
+  });
+}
+
+export function fetchAdminDealAlerts(
+  limit = 50
+): Promise<{ alerts: AdminDealAlert[]; total: number }> {
+  return adminFetch(`alerts?limit=${limit}`);
+}
+
+export function createAdminDealAlert(
+  payload: AdminDealAlertCreatePayload
+): Promise<AdminDealAlert> {
+  return adminFetch("alerts", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelAdminDealAlert(alertId: string): Promise<AdminDealAlert> {
+  return adminFetch(`alerts/${encodeURIComponent(alertId)}/cancel`, {
+    method: "POST",
   });
 }

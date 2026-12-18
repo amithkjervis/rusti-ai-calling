@@ -165,7 +165,11 @@ def test_marketplace_tools_and_live_prompt() -> None:
         transport=httpx.MockTransport(handler),
     )
     tools = build_marketplace_tools(settings, client=client)
-    assert [t.name for t in tools] == ["list_rusti_categories", "search_rusti_products"]
+    assert [t.name for t in tools] == [
+        "list_rusti_categories",
+        "search_rusti_products",
+        "create_price_match_alert",
+    ]
 
     live_msgs = build_initial_messages("en-IN", live_marketplace_enabled=True)
     assert "MOCK MARKETPLACE DATA" not in live_msgs[0]["content"]

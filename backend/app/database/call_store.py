@@ -12,6 +12,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from app.database.engine import (
+    DEAL_ALERTS,
     DO_NOT_CALL,
     SCHEDULED_CALLS,
     TELER_CALL_EVENTS,
@@ -19,6 +20,7 @@ from app.database.engine import (
     get_cached_engine,
     normalize_database_url,
 )
+from app.database.deal_matcher import ListingMatchCandidate, alert_matches_listing
 
 
 def mask_phone_number(phone: str) -> str:
@@ -118,6 +120,39 @@ class StoredOptOut:
     phone_masked: str
     reason: str | None
     created_at: datetime
+
+
+@dataclass(frozen=True)
+class StoredDealAlert:
+    """Privacy-safe persisted AI Price Drop & Match Deal Alert (no raw phone exposed)."""
+
+    alert_id: str
+    to_number_masked: str
+    to_number_sha256: str
+    customer_name: str | None
+    language: str
+    query: str
+    category_slug: str | None
+    location: str | None
+    max_price: float | None
+    status: str
+    trigger_count: int
+    matched_product_id: str | None
+    matched_product_title: str | None
+    matched_price: float | None
+    matched_job_id: str | None
+    last_triggered_at: datetime | None
+    source: str
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class MatchedDealAlert:
+    """Internal alert match wrapper carrying destination E.164 solely for auto-callback scheduling."""
+
+    alert: StoredDealAlert
+    to_number: str
 
 
 @dataclass(frozen=True)
@@ -1149,6 +1184,14 @@ class SQLiteCallStore:
                 opt_outs = int(
                     conn.execute(select(func.count()).select_from(DO_NOT_CALL)).scalar_one() or 0
                 )
+                active_alerts = int(
+                    conn.execute(
+                        select(func.count())
+                        .select_from(DEAL_ALERTS)
+                        .where(DEAL_ALERTS.c.status == "active")
+                    ).scalar_one()
+                    or 0
+                )
                 return {
                     "total_calls": total_calls,
                     "completed_calls": completed_calls,
@@ -1156,7 +1199,270 @@ class SQLiteCallStore:
                     "active_calls": active_calls,
                     "scheduled_pending": scheduled_pending,
                     "opt_outs": opt_outs,
+                    "active_alerts": active_alerts,
                 }
+
+    @staticmethod
+    def _row_to_deal_alert(row: Any) -> StoredDealAlert:
+        last_trig = row["last_triggered_at"]
+        return StoredDealAlert(
+            alert_id=str(row["alert_id"]),
+            to_number_masked=str(row["to_number_masked"]),
+            to_number_sha256=str(row["to_number_sha256"]),
+            customer_name=row["customer_name"],
+            language=str(row["language"]),
+            query=str(row["query"]),
+            category_slug=row["category_slug"],
+            location=row["location"],
+            max_price=float(row["max_price"]) if row["max_price"] is not None else None,
+            status=str(row["status"]),
+            trigger_count=int(row["trigger_count"] or 0),
+            matched_product_id=row["matched_product_id"],
+            matched_product_title=row["matched_product_title"],
+            matched_price=float(row["matched_price"]) if row["matched_price"] is not None else None,
+            matched_job_id=row["matched_job_id"],
+            last_triggered_at=datetime.fromisoformat(str(last_trig)) if last_trig else None,
+            source=str(row["source"] or "voice_call"),
+            created_at=datetime.fromisoformat(str(row["created_at"])),
+            updated_at=datetime.fromisoformat(str(row["updated_at"])),
+        )
+
+    def create_deal_alert(
+        self,
+        *,
+        to_number: str,
+        query: str,
+        customer_name: str | None = None,
+        language: str = "auto",
+        category_slug: str | None = None,
+        location: str | None = None,
+        max_price: float | None = None,
+        source: str = "voice_call",
+    ) -> tuple[StoredDealAlert, bool]:
+        """Persist a Price Drop / New Match Deal Alert or return an identical active one."""
+        cleaned_query = " ".join((query or "").split())[:200]
+        if not cleaned_query and not (category_slug and category_slug.strip()):
+            raise ValueError("Alert query or category must not be empty.")
+        if not cleaned_query:
+            cleaned_query = str(category_slug).strip()[:200]
+
+        cleaned_cat = category_slug.strip().lower()[:80] if category_slug and category_slug.strip() else None
+        cleaned_loc = " ".join(location.split())[:120] if location and location.strip() else None
+        cleaned_name = customer_name.strip()[:120] if customer_name and customer_name.strip() else None
+        cleaned_max = float(max_price) if max_price is not None else None
+        cleaned_lang = (language or "auto").strip()[:32] or "auto"
+        cleaned_source = (source or "voice_call").strip()[:32] or "voice_call"
+
+        to_sha = hash_phone_number(to_number)
+        to_masked = mask_phone_number(to_number)
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        with self._lock:
+            with self._engine.begin() as conn:
+                opted = conn.execute(
+                    select(DO_NOT_CALL.c.id)
+                    .where(DO_NOT_CALL.c.phone_sha256 == to_sha)
+                    .limit(1)
+                ).first()
+                if opted is not None:
+                    raise PermissionError("Recipient phone number is on the Do-Not-Call list.")
+
+                existing_rows = (
+                    conn.execute(
+                        select(DEAL_ALERTS)
+                        .where(
+                            DEAL_ALERTS.c.to_number_sha256 == to_sha,
+                            DEAL_ALERTS.c.status == "active",
+                        )
+                        .order_by(desc(DEAL_ALERTS.c.id))
+                    )
+                    .mappings()
+                    .all()
+                )
+                for row in existing_rows:
+                    same_query = str(row["query"]).strip().lower() == cleaned_query.lower()
+                    same_cat = (row["category_slug"] or "").strip().lower() == (cleaned_cat or "")
+                    same_loc = (row["location"] or "").strip().lower() == (cleaned_loc or "").lower()
+                    same_price = (
+                        float(row["max_price"]) if row["max_price"] is not None else None
+                    ) == cleaned_max
+                    if same_query and same_cat and same_loc and same_price:
+                        return self._row_to_deal_alert(row), False
+
+                alert_id = f"alert_{uuid.uuid4().hex[:20]}"
+                conn.execute(
+                    insert(DEAL_ALERTS).values(
+                        alert_id=alert_id,
+                        to_number=to_number.strip(),
+                        to_number_sha256=to_sha,
+                        to_number_masked=to_masked,
+                        customer_name=cleaned_name,
+                        language=cleaned_lang,
+                        query=cleaned_query,
+                        category_slug=cleaned_cat,
+                        location=cleaned_loc,
+                        max_price=cleaned_max,
+                        status="active",
+                        trigger_count=0,
+                        matched_product_id=None,
+                        matched_product_title=None,
+                        matched_price=None,
+                        matched_job_id=None,
+                        last_triggered_at=None,
+                        source=cleaned_source,
+                        created_at=now_iso,
+                        updated_at=now_iso,
+                    )
+                )
+                inserted = (
+                    conn.execute(
+                        select(DEAL_ALERTS).where(DEAL_ALERTS.c.alert_id == alert_id).limit(1)
+                    )
+                    .mappings()
+                    .first()
+                )
+                return self._row_to_deal_alert(inserted), True  # type: ignore[arg-type]
+
+    def list_deal_alerts(
+        self,
+        *,
+        limit: int = 100,
+        offset: int = 0,
+        status_filter: str | None = None,
+    ) -> tuple[list[StoredDealAlert], int]:
+        """Return newest-first privacy-safe deal alerts and total count."""
+        clamped_limit = max(1, min(200, int(limit)))
+        clamped_offset = max(0, int(offset))
+        with self._lock:
+            with self._engine.connect() as conn:
+                stmt = select(DEAL_ALERTS)
+                count_stmt = select(func.count()).select_from(DEAL_ALERTS)
+                if status_filter and status_filter.strip():
+                    st = status_filter.strip().lower()
+                    stmt = stmt.where(DEAL_ALERTS.c.status == st)
+                    count_stmt = count_stmt.where(DEAL_ALERTS.c.status == st)
+                rows = (
+                    conn.execute(
+                        stmt.order_by(desc(DEAL_ALERTS.c.id))
+                        .limit(clamped_limit)
+                        .offset(clamped_offset)
+                    )
+                    .mappings()
+                    .all()
+                )
+                total = int(conn.execute(count_stmt).scalar_one() or 0)
+                return [self._row_to_deal_alert(r) for r in rows], total
+
+    def cancel_deal_alert(self, alert_id: str) -> StoredDealAlert | None:
+        """Cancel a Deal Alert so it stops triggering future auto-callbacks."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._engine.begin() as conn:
+                row = (
+                    conn.execute(
+                        select(DEAL_ALERTS).where(DEAL_ALERTS.c.alert_id == alert_id).limit(1)
+                    )
+                    .mappings()
+                    .first()
+                )
+                if row is None:
+                    return None
+                if row["status"] == "active":
+                    conn.execute(
+                        update(DEAL_ALERTS)
+                        .where(DEAL_ALERTS.c.alert_id == alert_id)
+                        .values(status="cancelled", updated_at=now_iso)
+                    )
+                    row = (
+                        conn.execute(
+                            select(DEAL_ALERTS).where(DEAL_ALERTS.c.alert_id == alert_id).limit(1)
+                        )
+                        .mappings()
+                        .first()
+                    )
+                return self._row_to_deal_alert(row)  # type: ignore[arg-type]
+
+    def find_matching_deal_alerts(
+        self,
+        *,
+        listing: ListingMatchCandidate,
+        limit: int = 500,
+    ) -> list[MatchedDealAlert]:
+        """Return active, non-opted-out deal alerts matching a new or price-dropped listing."""
+        clamped_limit = max(1, min(1000, int(limit)))
+        with self._lock:
+            with self._engine.connect() as conn:
+                opted_shas = {
+                    str(r[0])
+                    for r in conn.execute(select(DO_NOT_CALL.c.phone_sha256)).all()
+                }
+                rows = (
+                    conn.execute(
+                        select(DEAL_ALERTS)
+                        .where(DEAL_ALERTS.c.status == "active")
+                        .order_by(asc(DEAL_ALERTS.c.id))
+                        .limit(clamped_limit)
+                    )
+                    .mappings()
+                    .all()
+                )
+                matched: list[MatchedDealAlert] = []
+                for row in rows:
+                    if str(row["to_number_sha256"]) in opted_shas:
+                        continue
+                    alert = self._row_to_deal_alert(row)
+                    if alert_matches_listing(
+                        alert_query=alert.query,
+                        alert_category_slug=alert.category_slug,
+                        alert_location=alert.location,
+                        alert_max_price=alert.max_price,
+                        listing=listing,
+                    ):
+                        matched.append(
+                            MatchedDealAlert(
+                                alert=alert,
+                                to_number=str(row["to_number"]),
+                            )
+                        )
+                return matched
+
+    def mark_deal_alert_triggered(
+        self,
+        *,
+        alert_id: str,
+        product_id: str | None,
+        product_title: str,
+        price: float,
+        job_id: str,
+    ) -> StoredDealAlert | None:
+        """Mark a Deal Alert as triggered and link the scheduled callback job."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        clean_title = product_title.strip()[:250] if product_title else None
+        clean_pid = product_id.strip()[:128] if product_id else None
+        with self._lock:
+            with self._engine.begin() as conn:
+                conn.execute(
+                    update(DEAL_ALERTS)
+                    .where(DEAL_ALERTS.c.alert_id == alert_id)
+                    .values(
+                        status="triggered",
+                        trigger_count=DEAL_ALERTS.c.trigger_count + 1,
+                        matched_product_id=clean_pid,
+                        matched_product_title=clean_title,
+                        matched_price=float(price),
+                        matched_job_id=job_id,
+                        last_triggered_at=now_iso,
+                        updated_at=now_iso,
+                    )
+                )
+                row = (
+                    conn.execute(
+                        select(DEAL_ALERTS).where(DEAL_ALERTS.c.alert_id == alert_id).limit(1)
+                    )
+                    .mappings()
+                    .first()
+                )
+                return self._row_to_deal_alert(row) if row is not None else None
 
 
 _CALL_STORE_CACHE_LOCK = threading.Lock()

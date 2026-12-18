@@ -36,6 +36,7 @@ from app.schemas import (
     TelerStatusWebhookResponse,
     TelerStreamFlowResponse,
 )
+from app.schemas.teler import E164_PHONE_RE
 from app.services import VoiceConfigurationError, validate_voice_configuration
 from app.telephony import (
     TelerClient,
@@ -47,6 +48,11 @@ from app.telephony import (
     verify_teler_flow_request,
     verify_teler_webhook_request,
     verify_teler_ws_token,
+)
+from app.telephony.active_call_registry import (
+    clear_active_call_phone,
+    get_active_call_phone,
+    register_active_call_phone,
 )
 
 logger = logging.getLogger("rusti_calling.teler")
@@ -184,6 +190,18 @@ async def _handle_teler_flow_request(
     if existing_call is None and flow_auth.call_ref:
         existing_call = call_store.get_call_by_internal_id(flow_auth.call_ref)
     language_code = existing_call.language if existing_call is not None else DEFAULT_LANGUAGE_CODE
+
+    known_phone = get_active_call_phone(flow_auth.call_ref, call_id)
+    if known_phone is None:
+        raw_to = (flow_payload.to_number or "").strip()
+        raw_from = (flow_payload.from_number or "").strip()
+        configured_from = (settings.teler_from_number or "").strip()
+        if raw_to and E164_PHONE_RE.fullmatch(raw_to) and raw_to != configured_from:
+            known_phone = raw_to
+        elif raw_from and E164_PHONE_RE.fullmatch(raw_from) and raw_from != configured_from:
+            known_phone = raw_from
+    if known_phone:
+        register_active_call_phone(call_id, known_phone)
 
     call_store.record_flow_requested(
         provider_call_id=call_id,
@@ -380,6 +398,10 @@ async def teler_media_websocket(
     existing_call = call_store.get_call_by_provider_id(call_id) if call_id else None
     context_note = existing_call.context_note if existing_call is not None else None
     phone_sha256 = existing_call.to_number_sha256 if existing_call is not None else None
+    caller_phone = get_active_call_phone(
+        call_id,
+        existing_call.internal_call_id if existing_call is not None else None,
+    )
 
     def _on_call_summary(summary_text: str) -> None:
         if call_id:
@@ -394,11 +416,17 @@ async def teler_media_websocket(
             stream_started_event=stream_started_event,
             call_context_note=context_note,
             phone_sha256=phone_sha256,
+            caller_phone=caller_phone,
             on_call_summary=_on_call_summary,
         )
     except ValueError as exc:
         logger.warning("Closing Teler WebSocket due to validation error (call_id=%s): %s", call_id, exc)
         await websocket.close(code=1008)
+    finally:
+        clear_active_call_phone(
+            call_id,
+            existing_call.internal_call_id if existing_call is not None else None,
+        )
 
 
 @router.post(

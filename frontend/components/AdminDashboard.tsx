@@ -5,6 +5,7 @@ import {
   Activity,
   AlertCircle,
   Ban,
+  Bell,
   CalendarClock,
   CheckCircle2,
   Clock,
@@ -22,9 +23,12 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 
 import {
   addAdminOptOut,
+  cancelAdminDealAlert,
   cancelAdminScheduledCall,
+  createAdminDealAlert,
   createAdminScheduledCall,
   fetchAdminCalls,
+  fetchAdminDealAlerts,
   fetchAdminEvents,
   fetchAdminOptOuts,
   fetchAdminOverview,
@@ -37,12 +41,13 @@ import {
 import type {
   AdminActivityEvent,
   AdminCallRecord,
+  AdminDealAlert,
   AdminOptOutEntry,
   AdminOverview,
   AdminScheduledCall,
 } from "@/lib/admin-types";
 
-type DashboardTab = "calls" | "scheduled" | "events" | "optouts";
+type DashboardTab = "calls" | "scheduled" | "alerts" | "events" | "optouts";
 
 const LANGUAGE_CHOICES = [
   { code: "auto", label: "Auto (EN / KN / HI / ML / TA / TE / PA)" },
@@ -78,7 +83,7 @@ function defaultScheduleInputValue(): string {
 
 function statusBadgeClass(status: string): string {
   const norm = status.toLowerCase();
-  if (norm.includes("completed") || norm === "dispatched") {
+  if (norm.includes("completed") || norm === "dispatched" || norm === "triggered") {
     return "border-emerald-200 bg-emerald-50 text-emerald-800";
   }
   if (norm.includes("failed") || norm === "cancelled") {
@@ -86,6 +91,7 @@ function statusBadgeClass(status: string): string {
   }
   if (
     norm === "scheduled" ||
+    norm === "active" ||
     norm === "dispatching" ||
     norm === "streaming" ||
     norm.includes("answered") ||
@@ -108,6 +114,7 @@ export function AdminDashboard() {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [calls, setCalls] = useState<AdminCallRecord[]>([]);
   const [scheduledCalls, setScheduledCalls] = useState<AdminScheduledCall[]>([]);
+  const [dealAlerts, setDealAlerts] = useState<AdminDealAlert[]>([]);
   const [events, setEvents] = useState<AdminActivityEvent[]>([]);
   const [optOuts, setOptOuts] = useState<AdminOptOutEntry[]>([]);
   const [activeTab, setActiveTab] = useState<DashboardTab>("calls");
@@ -130,19 +137,27 @@ export function AdminDashboard() {
   const [dndReason, setDndReason] = useState("");
   const [submittingDnd, setSubmittingDnd] = useState(false);
 
+  const [alertPhone, setAlertPhone] = useState("");
+  const [alertQuery, setAlertQuery] = useState("");
+  const [alertMaxPrice, setAlertMaxPrice] = useState("");
+  const [alertCity, setAlertCity] = useState("");
+  const [submittingAlert, setSubmittingAlert] = useState(false);
+
   const loadAll = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [ov, cl, sc, ev, dnd] = await Promise.all([
+      const [ov, cl, sc, al, ev, dnd] = await Promise.all([
         fetchAdminOverview(),
         fetchAdminCalls(50),
         fetchAdminScheduledCalls(50),
+        fetchAdminDealAlerts(50),
         fetchAdminEvents(50),
         fetchAdminOptOuts(),
       ]);
       setOverview(ov);
       setCalls(cl.calls);
       setScheduledCalls(sc.scheduled_calls);
+      setDealAlerts(al.alerts);
       setEvents(ev.events);
       setOptOuts(dnd.opt_outs);
       setBannerError(null);
@@ -301,6 +316,49 @@ export function AdminDashboard() {
       await loadAll();
     } catch (err) {
       setBannerError(err instanceof Error ? err.message : "Failed to remove entry.");
+    }
+  }
+
+  async function handleCreateDealAlert(e: FormEvent) {
+    e.preventDefault();
+    setBannerError(null);
+    setBannerSuccess(null);
+    setSubmittingAlert(true);
+    try {
+      const parsedBudget = alertMaxPrice.trim() ? Number(alertMaxPrice.trim()) : undefined;
+      if (parsedBudget !== undefined && (!Number.isFinite(parsedBudget) || parsedBudget <= 0)) {
+        setBannerError("Max budget must be a positive amount in INR.");
+        setSubmittingAlert(false);
+        return;
+      }
+      const created = await createAdminDealAlert({
+        to_number: alertPhone.trim(),
+        query: alertQuery.trim(),
+        location: alertCity.trim() || undefined,
+        max_price: parsedBudget,
+        language,
+      });
+      setAlertQuery("");
+      setAlertMaxPrice("");
+      setBannerSuccess(
+        `Saved Deal Alert for '${created.query}' (${created.to_number_masked}).`
+      );
+      await loadAll();
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Failed to save Deal Alert.");
+    } finally {
+      setSubmittingAlert(false);
+    }
+  }
+
+  async function handleCancelDealAlert(alertId: string) {
+    setBannerError(null);
+    try {
+      await cancelAdminDealAlert(alertId);
+      setBannerSuccess("Deal alert cancelled.");
+      await loadAll();
+    } catch (err) {
+      setBannerError(err instanceof Error ? err.message : "Unable to cancel deal alert.");
     }
   }
 
@@ -467,12 +525,13 @@ export function AdminDashboard() {
         )}
 
         {/* KPI Cards */}
-        <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <section className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
           {[
             { label: "Total Calls", value: overview?.total_calls ?? 0, tone: "text-[#111111]" },
             { label: "Active Now", value: overview?.active_calls ?? 0, tone: "text-[#a55f3a]" },
             { label: "Completed", value: overview?.completed_calls ?? 0, tone: "text-emerald-700" },
             { label: "Scheduled Queue", value: overview?.scheduled_pending ?? 0, tone: "text-[#111111]" },
+            { label: "Deal Alerts", value: overview?.active_alerts ?? 0, tone: "text-[#a55f3a]" },
             { label: "App Events", value: overview?.total_events ?? 0, tone: "text-[#111111]" },
             { label: "Do-Not-Call", value: overview?.opt_outs ?? 0, tone: "text-rose-700" },
           ].map((card) => (
@@ -673,6 +732,11 @@ export function AdminDashboard() {
                   label: `Scheduled Queue (${scheduledCalls.length})`,
                   icon: CalendarClock,
                 },
+                {
+                  id: "alerts" as const,
+                  label: `Deal Alerts (${dealAlerts.length})`,
+                  icon: Bell,
+                },
                 { id: "events" as const, label: `App Events (${events.length})`, icon: Activity },
                 { id: "optouts" as const, label: `Do-Not-Call (${optOuts.length})`, icon: Ban },
               ].map((tab) => {
@@ -831,6 +895,145 @@ export function AdminDashboard() {
                     </tbody>
                   </table>
                 )}
+              </div>
+            )}
+
+            {activeTab === "alerts" && (
+              <div className="space-y-5">
+                <form
+                  onSubmit={handleCreateDealAlert}
+                  className="grid grid-cols-1 gap-2.5 rounded-lg border border-[#efe9df] bg-[#fcfaf6] p-3.5 sm:grid-cols-12"
+                >
+                  <input
+                    type="tel"
+                    required
+                    value={alertPhone}
+                    onChange={(e) => setAlertPhone(e.target.value)}
+                    placeholder="+919876543210"
+                    className="rounded-lg border border-[#dfd6c9] bg-white px-3 py-2 font-mono text-xs text-[#111111] placeholder:text-[#9c9489] focus:border-[#a55f3a] focus:outline-none sm:col-span-3"
+                  />
+                  <input
+                    type="text"
+                    required
+                    value={alertQuery}
+                    onChange={(e) => setAlertQuery(e.target.value)}
+                    placeholder="Watch item (e.g. iPhone 13, Enfield)"
+                    className="rounded-lg border border-[#dfd6c9] bg-white px-3 py-2 text-xs text-[#111111] placeholder:text-[#9c9489] focus:border-[#a55f3a] focus:outline-none sm:col-span-4"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    value={alertMaxPrice}
+                    onChange={(e) => setAlertMaxPrice(e.target.value)}
+                    placeholder="Max Rs"
+                    className="rounded-lg border border-[#dfd6c9] bg-white px-3 py-2 text-xs text-[#111111] placeholder:text-[#9c9489] focus:border-[#a55f3a] focus:outline-none sm:col-span-2"
+                  />
+                  <input
+                    type="text"
+                    value={alertCity}
+                    onChange={(e) => setAlertCity(e.target.value)}
+                    placeholder="City"
+                    className="rounded-lg border border-[#dfd6c9] bg-white px-3 py-2 text-xs text-[#111111] placeholder:text-[#9c9489] focus:border-[#a55f3a] focus:outline-none sm:col-span-1"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingAlert}
+                    className="rounded-lg bg-[#111111] px-3 py-2 text-xs font-medium text-white hover:bg-[#2a2a2a] disabled:opacity-60 sm:col-span-2"
+                  >
+                    {submittingAlert ? "Saving…" : "Add Alert"}
+                  </button>
+                </form>
+
+                <div className="overflow-x-auto">
+                  {dealAlerts.length === 0 ? (
+                    <p className="py-10 text-center text-sm text-[#8c847a]">
+                      No Deal Alerts saved yet. Buyers can create alerts by asking during a call or from above.
+                    </p>
+                  ) : (
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#efe9df] text-[#6b645c]">
+                          <th className="pb-2.5 pr-3 font-medium">Buyer</th>
+                          <th className="pb-2.5 pr-3 font-medium">Watching For</th>
+                          <th className="pb-2.5 pr-3 font-medium">Max Price / City</th>
+                          <th className="pb-2.5 pr-3 font-medium">Status</th>
+                          <th className="pb-2.5 pr-3 font-medium">Matched Listing</th>
+                          <th className="pb-2.5 font-medium">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#f2ece3]">
+                        {dealAlerts.map((alert) => (
+                          <tr key={alert.alert_id} className="align-top">
+                            <td className="py-3 pr-3 font-mono font-medium text-[#111111]">
+                              {alert.to_number_masked}
+                              <div className="text-[11px] font-normal text-[#8c847a]">
+                                {alert.source === "voice_call" ? "Voice Call" : "Dashboard"}
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3 font-medium text-[#111111]">
+                              {alert.query}
+                              {alert.category_slug && (
+                                <div className="text-[11px] font-normal text-[#6b645c]">
+                                  Category: {alert.category_slug}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 pr-3 text-[#44403c]">
+                              {alert.max_price !== null ? `Up to Rs ${alert.max_price.toLocaleString("en-IN")}` : "Any price"}
+                              <div className="text-[11px] text-[#6b645c]">
+                                {alert.location || "All cities"}
+                              </div>
+                            </td>
+                            <td className="py-3 pr-3">
+                              <span
+                                className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${statusBadgeClass(
+                                  alert.status
+                                )}`}
+                              >
+                                {alert.status}
+                              </span>
+                            </td>
+                            <td className="max-w-xs py-3 pr-3 text-[#44403c]">
+                              {alert.matched_product_title ? (
+                                <div>
+                                  <span className="font-medium text-[#111111]">
+                                    {alert.matched_product_title}
+                                  </span>
+                                  {alert.matched_price !== null && (
+                                    <span className="ml-1.5 text-emerald-700">
+                                      (Rs {alert.matched_price.toLocaleString("en-IN")})
+                                    </span>
+                                  )}
+                                  {alert.last_triggered_at && (
+                                    <div className="text-[11px] text-[#6b645c]">
+                                      Matched {formatDateTime(alert.last_triggered_at)}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[#8c847a]">Waiting for match…</span>
+                              )}
+                            </td>
+                            <td className="py-3">
+                              {alert.status === "active" ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCancelDealAlert(alert.alert_id)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-[#dfd6c9] bg-white px-2.5 py-1 text-[11px] font-medium text-[#44403c] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-800"
+                                >
+                                  <XCircle className="h-3 w-3" />
+                                  Cancel
+                                </button>
+                              ) : (
+                                <span className="text-[#9c9489]">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
               </div>
             )}
 

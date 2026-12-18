@@ -5,6 +5,7 @@ export interface AdminOverview {
   active_calls: number;
   scheduled_pending: number;
   opt_outs: number;
+  active_alerts?: number;
   total_events: number;
   sandbox_only: boolean;
   teler_ready: boolean;
@@ -78,4 +79,36 @@ export interface AdminScheduleCreatePayload {
   call_now: boolean;
   scheduled_for?: string;
   record?: boolean;
+}
+
+export interface AdminDealAlert {
+  alert_id: string;
+  to_number_masked: string;
+  to_number_sha256: string;
+  customer_name: string | null;
+  language: string;
+  query: string;
+  category_slug: string | null;
+  location: string | null;
+  max_price: number | null;
+  status: string;
+  trigger_count: number;
+  matched_product_id: string | null;
+  matched_product_title: string | null;
+  matched_price: number | null;
+  matched_job_id: string | null;
+  last_triggered_at: string | null;
+  source: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AdminDealAlertCreatePayload {
+  to_number: string;
+  query: string;
+  customer_name?: string;
+  language: string;
+  category_slug?: string;
+  location?: string;
+  max_price?: number;
 }

@@ -9,6 +9,7 @@ from typing import Any
 from app.agents import resolve_language_config
 from app.config import Settings
 from app.database import get_call_store, get_event_store
+from app.database.deal_matcher import ListingMatchCandidate
 from app.schemas.events import ActivityEventRequest
 from app.schemas.teler import E164_PHONE_RE
 from app.telephony.scheduler import is_within_ist_calling_hours
@@ -16,6 +17,7 @@ from app.telephony.scheduler import is_within_ist_calling_hours
 logger = logging.getLogger("rusti_calling.auto_caller")
 
 _IST_TZ = timezone(timedelta(hours=5, minutes=30))
+CATALOG_EVENT_TYPES = {"listing.created", "listing.price_dropped"}
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,174 @@ def build_event_context_summary(event: ActivityEventRequest) -> str:
     return f"Customer app activity: {event.eventType}"[:200]
 
 
+def _parse_optional_price(raw: Any) -> float | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        val = float(raw)
+        return val if val >= 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _format_inr(amount: float) -> str:
+    return f"Rs {int(amount) if float(amount).is_integer() else round(amount, 2)}"
+
+
+def _evaluate_catalog_deal_alerts(
+    *,
+    event: ActivityEventRequest,
+    settings: Settings,
+    now_utc: datetime | None = None,
+) -> AutoCallDecision:
+    """Match catalog listing/price-drop events against active Deal Alerts and schedule callbacks."""
+    call_store = get_call_store(settings.database_url)
+    event_store = get_event_store(settings.database_url)
+    meta = event.metadata or {}
+
+    title = str(meta.get("title") or meta.get("productTitle") or "").strip()
+    price = _parse_optional_price(meta.get("price"))
+    if not title or price is None:
+        event_store.mark_event_policy_outcome(
+            event_id=event.eventId,
+            status="skipped_invalid_listing_payload",
+            policy_verified=True,
+        )
+        return AutoCallDecision(
+            scheduled=False,
+            merged=False,
+            policy_verified=True,
+            status_label="skipped_invalid_listing_payload",
+        )
+
+    listing = ListingMatchCandidate(
+        title=title,
+        description=str(meta.get("description") or ""),
+        brand=str(meta.get("brand") or ""),
+        category_slug=str(meta.get("categorySlug") or meta.get("category") or ""),
+        category_name=str(meta.get("categoryName") or ""),
+        location=str(meta.get("location") or ""),
+        price=price,
+    )
+    matches = call_store.find_matching_deal_alerts(listing=listing)
+    if not matches:
+        event_store.mark_event_policy_outcome(
+            event_id=event.eventId,
+            status="no_matching_deal_alerts",
+            policy_verified=True,
+        )
+        return AutoCallDecision(
+            scheduled=False,
+            merged=False,
+            policy_verified=True,
+            status_label="no_matching_deal_alerts",
+        )
+
+    product_id_raw = meta.get("productId") or meta.get("id")
+    product_id = str(product_id_raw).strip() if product_id_raw else None
+    previous_price = _parse_optional_price(meta.get("previousPrice"))
+    is_price_drop = event.eventType.strip().lower() == "listing.price_dropped"
+    now = now_utc or datetime.now(timezone.utc)
+    verified_to = (settings.teler_sandbox_verified_to_number or "").strip()
+
+    scheduled_count = 0
+    sandbox_skipped = 0
+    first_job_id: str | None = None
+
+    for matched in matches:
+        alert = matched.alert
+        phone = matched.to_number
+        if settings.teler_sandbox_only:
+            if not verified_to or not hmac.compare_digest(phone, verified_to):
+                sandbox_skipped += 1
+                continue
+
+        if call_store.is_opted_out(phone):
+            continue
+
+        scheduled_for = compute_auto_call_schedule_utc(
+            now_utc=now,
+            delay_secs=10,
+            start_hour_ist=settings.allowed_calling_start_hour_ist,
+            end_hour_ist=settings.allowed_calling_end_hour_ist,
+        )
+        try:
+            lang = resolve_language_config(alert.language or settings.auto_call_default_language)
+        except ValueError:
+            lang = resolve_language_config(settings.auto_call_default_language)
+
+        loc_part = f" in {listing.location}" if listing.location else ""
+        if is_price_drop and previous_price is not None and previous_price > price:
+            context_note = (
+                f"Price drop deal alert match! '{listing.title[:90]}' dropped from "
+                f"{_format_inr(previous_price)} to {_format_inr(price)}{loc_part} "
+                f"(matches saved alert '{alert.query[:60]}')."
+            )
+        else:
+            context_note = (
+                f"New deal alert match! '{listing.title[:90]}' is now listed at "
+                f"{_format_inr(price)}{loc_part} (matches saved alert '{alert.query[:60]}')."
+            )
+
+        try:
+            job, _merged = call_store.upsert_auto_scheduled_call(
+                to_number=phone,
+                customer_name=alert.customer_name,
+                language=lang.code,
+                scheduled_for=scheduled_for,
+                context_note=context_note,
+                consent_granted=True,
+                is_sandbox=settings.teler_sandbox_only,
+            )
+        except PermissionError:
+            continue
+
+        call_store.mark_deal_alert_triggered(
+            alert_id=alert.alert_id,
+            product_id=product_id,
+            product_title=listing.title,
+            price=price,
+            job_id=job.job_id,
+        )
+        scheduled_count += 1
+        if first_job_id is None:
+            first_job_id = job.job_id
+
+    if scheduled_count > 0:
+        event_store.mark_event_policy_outcome(
+            event_id=event.eventId,
+            status="deal_alert_calls_scheduled",
+            policy_verified=True,
+        )
+        logger.info(
+            "Scheduled %d Deal Alert callback(s) for %s (event_id=%s, first_job_id=%s)",
+            scheduled_count,
+            event.eventType,
+            event.eventId,
+            first_job_id,
+        )
+        return AutoCallDecision(
+            scheduled=True,
+            merged=False,
+            policy_verified=True,
+            status_label="deal_alert_calls_scheduled",
+            job_id=first_job_id,
+        )
+
+    final_status = "skipped_sandbox_filter" if sandbox_skipped > 0 else "blocked_opted_out"
+    event_store.mark_event_policy_outcome(
+        event_id=event.eventId,
+        status=final_status,
+        policy_verified=True,
+    )
+    return AutoCallDecision(
+        scheduled=False,
+        merged=False,
+        policy_verified=True,
+        status_label=final_status,
+    )
+
+
 def evaluate_and_schedule_auto_call(
     *,
     event: ActivityEventRequest,
@@ -105,6 +275,13 @@ def evaluate_and_schedule_auto_call(
             merged=False,
             policy_verified=False,
             status_label="accepted",
+        )
+
+    if event.eventType.strip().lower() in CATALOG_EVENT_TYPES:
+        return _evaluate_catalog_deal_alerts(
+            event=event,
+            settings=settings,
+            now_utc=now_utc,
         )
 
     consent_granted, opted_out = event.callingPolicy.extract_consent_flags()

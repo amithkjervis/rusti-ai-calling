@@ -17,6 +17,7 @@ class AdminOverviewResponse(BaseModel):
     active_calls: int
     scheduled_pending: int
     opt_outs: int
+    active_alerts: int = 0
     total_events: int
     sandbox_only: bool
     teler_ready: bool
@@ -180,3 +181,58 @@ class AdminOptOutListResponse(BaseModel):
 
     opt_outs: list[AdminOptOutSchema]
     total: int
+
+
+class AdminDealAlertCreateRequest(BaseModel):
+    """Create a manual Price Drop & Match Deal Alert for a consented buyer."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    to_number: str = Field(..., min_length=8, max_length=16)
+    query: str = Field(..., min_length=1, max_length=200)
+    customer_name: str | None = Field(default=None, max_length=80)
+    language: str = Field(default="auto", min_length=2, max_length=16)
+    category_slug: str | None = Field(default=None, max_length=80)
+    location: str | None = Field(default=None, max_length=120)
+    max_price: float | None = Field(default=None, gt=0)
+
+    @field_validator("to_number")
+    @classmethod
+    def _validate_alert_phone(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not E164_PHONE_RE.fullmatch(cleaned):
+            raise ValueError("to_number must be a valid E.164 phone number (e.g. +919876543210).")
+        return cleaned
+
+
+class AdminDealAlertSchema(BaseModel):
+    """Privacy-safe Deal Alert record (masked destination number only)."""
+
+    alert_id: str
+    to_number_masked: str
+    to_number_sha256: str
+    customer_name: str | None = None
+    language: str
+    query: str
+    category_slug: str | None = None
+    location: str | None = None
+    max_price: float | None = None
+    status: str
+    trigger_count: int
+    matched_product_id: str | None = None
+    matched_product_title: str | None = None
+    matched_price: float | None = None
+    matched_job_id: str | None = None
+    last_triggered_at: datetime | None = None
+    source: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminDealAlertListResponse(BaseModel):
+    """Paginated list of Price Drop & Match Deal Alerts."""
+
+    alerts: list[AdminDealAlertSchema]
+    total: int
+    limit: int
+    offset: int

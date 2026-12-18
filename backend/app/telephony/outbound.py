@@ -10,6 +10,7 @@ from app.agents import resolve_language_config
 from app.config import Settings
 from app.database import StoredTelerCall, get_call_store
 from app.services.voice_services import VoiceConfigurationError, validate_voice_configuration
+from app.telephony.active_call_registry import register_active_call_phone
 from app.telephony.teler_client import TelerClient, TelerClientError
 from app.telephony.teler_security import (
     build_teler_outbound_flow_url,
@@ -123,6 +124,7 @@ async def dispatch_outbound_call(
 
     assert reservation.record is not None
     internal_call_id = reservation.record.internal_call_id
+    register_active_call_phone(internal_call_id, to_number)
 
     flow_call_token = create_teler_outbound_flow_token(
         internal_call_id=internal_call_id,
@@ -166,6 +168,8 @@ async def dispatch_outbound_call(
         status=provider_status,
     )
     final_rec = updated or reservation.record
+    if final_rec.provider_call_id:
+        register_active_call_phone(final_rec.provider_call_id, to_number)
 
     logger.info(
         "Queued Teler call (trigger_source=%s, internal_call_id=%s, provider_call_id=%s, status=%s)",
