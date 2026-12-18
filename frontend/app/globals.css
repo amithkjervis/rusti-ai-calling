@@ -1,0 +1,24 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --rusti-white: #ffffff;
+  --rusti-milk: #faf5ed;
+  --rusti-milk-tint: #f9ece4;
+  --rusti-black: #111111;
+  --rusti-brown: #a55f3a;
+  --rusti-border: #e6dfd4;
+  --rusti-muted: #6b645c;
+}
+
+body {
+  background: var(--rusti-milk);
+  color: var(--rusti-black);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}

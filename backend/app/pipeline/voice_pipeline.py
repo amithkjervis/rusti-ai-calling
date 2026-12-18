@@ -1,0 +1,454 @@
+"""Pipecat voice agent pipelines for SmallWebRTCTransport and PSTN WebSocket telephony."""
+
+import asyncio
+from collections.abc import Callable
+import logging
+import re
+
+from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.frames.frames import (
+    Frame,
+    InterimTranscriptionFrame,
+    LLMFullResponseStartFrame,
+    LLMRunFrame,
+    TextFrame,
+    TranscriptionFrame,
+    TTSUpdateSettingsFrame,
+)
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import (
+    LLMContextAggregatorPair,
+    LLMUserAggregatorParams,
+)
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frameworks.rtvi import RTVIObserverParams
+from pipecat.services.sarvam.tts import SarvamTTSService
+from pipecat.transcriptions.language import Language
+from pipecat.transports.base_transport import BaseTransport, TransportParams
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
+from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
+from pipecat.workers.runner import WorkerRunner
+
+from app.agents import DEFAULT_LANGUAGE_CODE, build_initial_messages, build_marketplace_tools, resolve_language_config
+from app.config import Settings
+from app.pipeline.turn_strategies import build_user_turn_strategies
+from app.services import create_llm_service, create_stt_service, create_tts_service
+
+logger = logging.getLogger("rusti_calling.pipeline")
+
+_LANGUAGE_SWITCH_DIRECTIVES: dict[Language, str] = {
+    Language.KN_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke Kannada. "
+        "Reply ONLY in natural, polite conversational Kannada using Kannada script (ಕನ್ನಡ)."
+    ),
+    Language.HI_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke Hindi. "
+        "Reply ONLY in natural, polite conversational Hindi using Devanagari script (हिन्दी)."
+    ),
+    Language.EN_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke English. "
+        "Reply ONLY in clear, natural conversational English."
+    ),
+}
+
+_KANNADA_HINT_RE = re.compile(r"\bkannada\b", re.IGNORECASE)
+_HINDI_HINT_RE = re.compile(r"\bhindi\b", re.IGNORECASE)
+_ENGLISH_HINT_RE = re.compile(r"\benglish\b", re.IGNORECASE)
+
+
+def detect_script_language(text: str) -> Language | None:
+    """Detect Kannada, Hindi (Devanagari), or English from Unicode characters in text."""
+    has_kannada = any("\u0c80" <= ch <= "\u0cff" for ch in text)
+    if has_kannada:
+        return Language.KN_IN
+    has_devanagari = any("\u0900" <= ch <= "\u097f" for ch in text)
+    if has_devanagari:
+        return Language.HI_IN
+    has_latin = any(("a" <= ch <= "z") or ("A" <= ch <= "Z") for ch in text)
+    if has_latin:
+        return Language.EN_IN
+    return None
+
+
+def detect_caller_language(frame: TranscriptionFrame) -> Language | None:
+    """Infer the caller's target language (KN_IN, HI_IN, or EN_IN) from STT frame."""
+    text = frame.text or ""
+    if any("\u0c80" <= ch <= "\u0cff" for ch in text):
+        return Language.KN_IN
+    if any("\u0900" <= ch <= "\u097f" for ch in text):
+        return Language.HI_IN
+    if _KANNADA_HINT_RE.search(text):
+        return Language.KN_IN
+    if _HINDI_HINT_RE.search(text):
+        return Language.HI_IN
+    if _ENGLISH_HINT_RE.search(text):
+        return Language.EN_IN
+    if frame.language in (Language.KN_IN, Language.HI_IN, Language.EN_IN):
+        return frame.language
+    return detect_script_language(text)
+
+
+class CallerLanguageSyncProcessor(FrameProcessor):
+    """Detect caller language from STT TranscriptionFrames and steer LLM + TTS immediately."""
+
+    def __init__(
+        self,
+        context: LLMContext,
+        initial_language: Language = Language.EN_IN,
+    ) -> None:
+        super().__init__()
+        self._context = context
+        self._base_system_prompt = (
+            str(context.messages[0].get("content", ""))
+            if context.messages and isinstance(context.messages[0], dict)
+            else ""
+        )
+        self._current_language: Language = initial_language
+
+    def _apply_language_to_context(self, language: Language) -> None:
+        if not self._context.messages or not isinstance(self._context.messages[0], dict):
+            return
+        directive = _LANGUAGE_SWITCH_DIRECTIVES.get(language)
+        if not directive:
+            return
+        self._context.messages[0]["content"] = f"{self._base_system_prompt}\n\n{directive}"
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        if (
+            direction == FrameDirection.DOWNSTREAM
+            and isinstance(frame, TranscriptionFrame)
+            and not isinstance(frame, InterimTranscriptionFrame)
+            and (frame.text or "").strip()
+        ):
+            detected = detect_caller_language(frame)
+            if detected is not None:
+                self._apply_language_to_context(detected)
+                if detected != self._current_language:
+                    self._current_language = detected
+                    logger.info(
+                        "Detected caller language switch to %s; updating LLM & TTS",
+                        detected.value,
+                    )
+                    await self.push_frame(
+                        TTSUpdateSettingsFrame(
+                            delta=SarvamTTSService.Settings(language=detected)
+                        ),
+                        direction,
+                    )
+
+        await self.push_frame(frame, direction)
+
+
+class MultilingualTTSSyncProcessor(FrameProcessor):
+    """Switch SarvamTTSService target_language_code dynamically to match EN/HI/KN output script."""
+
+    def __init__(self, initial_language: Language = Language.EN_IN) -> None:
+        super().__init__()
+        self._current_language: Language = initial_language
+        self._turn_indic_locked = False
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
+        await super().process_frame(frame, direction)
+
+        if direction == FrameDirection.DOWNSTREAM:
+            if isinstance(frame, TTSUpdateSettingsFrame) and frame.delta is not None:
+                delta_lang = getattr(frame.delta, "language", None)
+                if isinstance(delta_lang, Language):
+                    self._current_language = delta_lang
+            elif isinstance(frame, LLMFullResponseStartFrame):
+                self._turn_indic_locked = False
+            elif isinstance(frame, TextFrame) and frame.text:
+                detected = detect_script_language(frame.text)
+                if detected in (Language.KN_IN, Language.HI_IN):
+                    self._turn_indic_locked = True
+                elif detected == Language.EN_IN and self._turn_indic_locked:
+                    # Keep Kannada/Hindi TTS active if an Indic sentence contains brand names like "HP".
+                    detected = None
+
+                if detected is not None and detected != self._current_language:
+                    self._current_language = detected
+                    logger.info("Switching TTS language dynamically to %s", detected.value)
+                    await self.push_frame(
+                        TTSUpdateSettingsFrame(
+                            delta=SarvamTTSService.Settings(language=detected)
+                        ),
+                        direction,
+                    )
+
+        await self.push_frame(frame, direction)
+
+
+def _summarize_conversation(context: LLMContext) -> str | None:
+    """Build a concise conversation summary from non-system turns in LLMContext."""
+    turns: list[str] = []
+    for msg in context.messages[2:]:  # skip initial system + synthetic greeting trigger
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "")
+        content = msg.get("content")
+        if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        cleaned = " ".join(content.split())
+        if cleaned:
+            label = "Caller" if role == "user" else "Rusti"
+            turns.append(f"{label}: {cleaned[:140]}")
+    if not turns:
+        return None
+    excerpt = " | ".join(turns[-4:])
+    return f"{len(turns)} message(s) — {excerpt}"[:1000]
+
+
+def _build_voice_worker(
+    *,
+    transport: BaseTransport,
+    settings: Settings,
+    language_code: str,
+    session_id: str | None,
+    audio_in_sample_rate: int,
+    audio_out_sample_rate: int,
+    enable_rtvi: bool,
+    call_context_note: str | None = None,
+) -> tuple[PipelineWorker, LLMContext]:
+    """Assemble shared Sarvam STT/LLM/TTS + marketplace tools + turn strategies worker."""
+    stt = create_stt_service(settings, language_code, sample_rate=audio_in_sample_rate)
+    llm = create_llm_service(settings)
+    tts = create_tts_service(settings, language_code, sample_rate=audio_out_sample_rate)
+
+    live_marketplace = settings.has_rusti_marketplace_integration
+    initial_messages = build_initial_messages(
+        language_code,
+        live_marketplace_enabled=live_marketplace,
+        call_context_note=call_context_note,
+    )
+    if live_marketplace:
+        tools = build_marketplace_tools(settings)
+        context = LLMContext(initial_messages, tools=ToolsSchema(standard_tools=tools))
+    else:
+        context = LLMContext(initial_messages)
+
+    user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
+        context,
+        user_params=LLMUserAggregatorParams(
+            user_turn_strategies=build_user_turn_strategies(
+                silence_hold_secs=settings.end_of_turn_silence_secs,
+                enable_interruptions=True,
+            ),
+            user_turn_stop_timeout=settings.user_turn_stop_timeout_secs,
+        ),
+    )
+
+    lang_cfg = resolve_language_config(language_code)
+    caller_language_sync = CallerLanguageSyncProcessor(
+        context=context,
+        initial_language=lang_cfg.pipecat_language,
+    )
+    tts_language_sync = MultilingualTTSSyncProcessor(initial_language=lang_cfg.pipecat_language)
+
+    pipeline = Pipeline(
+        [
+            transport.input(),
+            stt,
+            caller_language_sync,
+            user_aggregator,
+            llm,
+            tts_language_sync,
+            tts,
+            transport.output(),
+            assistant_aggregator,
+        ]
+    )
+
+    rtvi_params = (
+        RTVIObserverParams(
+            bot_output_enabled=True,
+            bot_speaking_enabled=True,
+            user_speaking_enabled=True,
+            user_input_enabled=True,
+            bot_llm_enabled=True,
+            bot_tts_enabled=True,
+        )
+        if enable_rtvi
+        else None
+    )
+
+    worker = PipelineWorker(
+        pipeline,
+        params=PipelineParams(
+            audio_in_sample_rate=audio_in_sample_rate,
+            audio_out_sample_rate=audio_out_sample_rate,
+            enable_metrics=True,
+            enable_usage_metrics=True,
+        ),
+        conversation_id=session_id,
+        rtvi_observer_params=rtvi_params,
+    )
+    return worker, context
+
+
+async def run_voice_bot(
+    webrtc_connection: SmallWebRTCConnection,
+    settings: Settings,
+    language_code: str = DEFAULT_LANGUAGE_CODE,
+    session_id: str | None = None,
+) -> None:
+    """Run an interactive real-time voice agent pipeline for a WebRTC peer connection."""
+    transport = SmallWebRTCTransport(
+        webrtc_connection=webrtc_connection,
+        params=TransportParams(
+            audio_in_enabled=True,
+            audio_in_sample_rate=settings.voice_input_sample_rate,
+            audio_out_enabled=True,
+            audio_out_sample_rate=settings.voice_output_sample_rate,
+        ),
+    )
+
+    worker, _ctx = _build_voice_worker(
+        transport=transport,
+        settings=settings,
+        language_code=language_code,
+        session_id=session_id,
+        audio_in_sample_rate=settings.voice_input_sample_rate,
+        audio_out_sample_rate=settings.voice_output_sample_rate,
+        enable_rtvi=True,
+    )
+
+    greeting_sent = False
+
+    @transport.event_handler("on_client_connected")
+    async def on_client_connected(_transport, client) -> None:
+        logger.info(
+            "WebRTC client connected (pc_id=%s, session_id=%s, language=%s)",
+            getattr(client, "pc_id", "unknown"),
+            session_id,
+            language_code,
+        )
+
+    @transport.event_handler("on_client_disconnected")
+    async def on_client_disconnected(_transport, client) -> None:
+        logger.info(
+            "WebRTC client disconnected (pc_id=%s, session_id=%s)",
+            getattr(client, "pc_id", "unknown"),
+            session_id,
+        )
+        await worker.cancel()
+
+    @worker.event_handler("on_pipeline_error")
+    async def on_pipeline_error(_worker, frame) -> None:
+        logger.error(
+            "Pipeline error in session %s: %s",
+            session_id,
+            getattr(frame, "error", frame),
+        )
+
+    if worker.rtvi is not None:
+
+        @worker.rtvi.event_handler("on_client_ready")
+        async def on_client_ready(_rtvi) -> None:
+            nonlocal greeting_sent
+            if not greeting_sent:
+                greeting_sent = True
+                logger.info(
+                    "RTVI client ready; triggering initial greeting (session_id=%s)",
+                    session_id,
+                )
+                await worker.queue_frames([LLMRunFrame()])
+
+    runner = WorkerRunner(handle_sigint=False)
+    try:
+        await runner.add_workers(worker)
+        await runner.run()
+    finally:
+        logger.info("Voice pipeline exited cleanly (session_id=%s)", session_id)
+
+
+async def run_telephony_voice_bot(
+    transport: FastAPIWebsocketTransport,
+    settings: Settings,
+    *,
+    language_code: str = DEFAULT_LANGUAGE_CODE,
+    call_id: str | None = None,
+    stream_started_event: asyncio.Event | None = None,
+    call_context_note: str | None = None,
+    on_call_summary: Callable[[str], None] | None = None,
+) -> None:
+    """Run the shared Rusti AI voice pipeline over a PSTN telephony WebSocket transport."""
+    stream_rate = settings.teler_stream_sample_rate
+    worker, context = _build_voice_worker(
+        transport=transport,
+        settings=settings,
+        language_code=language_code,
+        session_id=call_id,
+        audio_in_sample_rate=stream_rate,
+        audio_out_sample_rate=stream_rate,
+        enable_rtvi=False,
+        call_context_note=call_context_note,
+    )
+
+    greeting_sent = False
+    greeting_task: asyncio.Task[None] | None = None
+
+    async def _send_greeting_when_ready() -> None:
+        nonlocal greeting_sent
+        if stream_started_event is not None:
+            try:
+                await asyncio.wait_for(stream_started_event.wait(), timeout=1.5)
+            except asyncio.TimeoutError:
+                logger.debug("Proceeding with telephony greeting after 1.5s start wait (call_id=%s)", call_id)
+        if not greeting_sent:
+            greeting_sent = True
+            await worker.queue_frames([LLMRunFrame()])
+
+    @transport.event_handler("on_client_connected")
+    async def on_client_connected(_transport, _websocket) -> None:
+        nonlocal greeting_task
+        logger.info(
+            "Telephony WebSocket connected (call_id=%s, language=%s, sample_rate=%s)",
+            call_id,
+            language_code,
+            stream_rate,
+        )
+        if not greeting_sent and greeting_task is None:
+            greeting_task = asyncio.create_task(_send_greeting_when_ready())
+
+    @transport.event_handler("on_client_disconnected")
+    async def on_client_disconnected(_transport, _websocket) -> None:
+        logger.info("Telephony WebSocket disconnected (call_id=%s)", call_id)
+        if greeting_task and not greeting_task.done():
+            greeting_task.cancel()
+        await worker.cancel()
+
+    @transport.event_handler("on_session_timeout")
+    async def on_session_timeout(_transport, _websocket) -> None:
+        logger.warning("Telephony WebSocket timed out (call_id=%s)", call_id)
+        if greeting_task and not greeting_task.done():
+            greeting_task.cancel()
+        await worker.cancel()
+
+    @worker.event_handler("on_pipeline_error")
+    async def on_pipeline_error(_worker, frame) -> None:
+        logger.error(
+            "Telephony pipeline error (call_id=%s): %s",
+            call_id,
+            getattr(frame, "error", frame),
+        )
+
+    runner = WorkerRunner(handle_sigint=False)
+    try:
+        await runner.add_workers(worker)
+        await runner.run()
+    finally:
+        if greeting_task and not greeting_task.done():
+            greeting_task.cancel()
+        if on_call_summary is not None:
+            summary = _summarize_conversation(context)
+            if summary:
+                try:
+                    on_call_summary(summary)
+                except Exception as exc:
+                    logger.warning("Failed to save call summary (call_id=%s): %s", call_id, exc)
+        logger.info("Telephony voice pipeline exited cleanly (call_id=%s)", call_id)
