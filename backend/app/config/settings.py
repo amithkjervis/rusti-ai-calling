@@ -54,6 +54,9 @@ class Settings(BaseSettings):
     sarvam_negative_frames_window: int | None = Field(default=None, ge=1)
     sarvam_tts_model: str = "bulbul:v3"
     sarvam_tts_voice: str = "shubh"
+    sarvam_tts_male_voice: str = "shubh"
+    sarvam_tts_female_voice: str = "priya"
+    auto_opposite_gender_voice: bool = True
     sarvam_tts_min_buffer_size: int = Field(default=12, ge=10, le=200)
 
     # Turn-taking & pause tolerance (1.2-1.5s browser hold; snappy 0.45s PSTN hold on top of Sarvam VAD)

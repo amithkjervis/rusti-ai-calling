@@ -42,6 +42,7 @@ from app.agents import (
 )
 from app.config import Settings
 from app.pipeline.turn_strategies import build_user_turn_strategies
+from app.pipeline.voice_gender import CallerGenderVoiceSyncProcessor
 from app.services import create_llm_service, create_stt_service, create_tts_service
 
 logger = logging.getLogger("rusti_calling.pipeline")
@@ -261,10 +262,20 @@ def _build_voice_worker(
         initial_language=lang_cfg.pipecat_language,
     )
     tts_language_sync = MultilingualTTSSyncProcessor(initial_language=lang_cfg.pipecat_language)
+    gender_voice_sync = (
+        CallerGenderVoiceSyncProcessor(
+            initial_voice=settings.sarvam_tts_voice,
+            male_voice=settings.sarvam_tts_male_voice,
+            female_voice=settings.sarvam_tts_female_voice,
+        )
+        if settings.auto_opposite_gender_voice
+        else None
+    )
 
     pipeline = Pipeline(
         [
             transport.input(),
+            *([gender_voice_sync] if gender_voice_sync is not None else []),
             stt,
             caller_language_sync,
             user_aggregator,
