@@ -189,3 +189,28 @@ class RustiMarketplaceClient:
             params=params,
             extra_headers={"x-customer-verification": cleaned_token},
         )
+
+    async def push_screen_sync_cards(
+        self,
+        *,
+        phone_sha256: str,
+        call_id: str,
+        query: str | None,
+        products: list[dict[str, Any]],
+    ) -> bool:
+        """Push live visual product cards to the matching customer's Rusti app/web screen."""
+        cleaned_sha = phone_sha256.strip().lower()
+        cleaned_call = call_id.strip()
+        if len(cleaned_sha) != 64 or not cleaned_call or not products:
+            return False
+        payload = {
+            "phoneSha256": cleaned_sha,
+            "callId": cleaned_call,
+            "query": query.strip()[:160] if isinstance(query, str) and query.strip() else None,
+            "products": products[:6],
+        }
+        try:
+            await self._request("POST", "/api/internal/assistant/screen-sync", json_body=payload)
+            return True
+        except RustiMarketplaceError:
+            return False

@@ -78,6 +78,7 @@ class StoredTelerCall:
     trigger_source: str = "sandbox"
     context_note: str | None = None
     summary_text: str | None = None
+    to_number_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,7 @@ class SQLiteCallStore:
             trigger_source=str(row.get("trigger_source") or "sandbox"),
             context_note=row.get("context_note"),
             summary_text=row.get("summary_text"),
+            to_number_sha256=str(row["to_number_sha256"]) if row.get("to_number_sha256") else None,
         )
 
     @staticmethod

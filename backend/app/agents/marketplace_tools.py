@@ -1,5 +1,6 @@
 """Pipecat LLM function-calling tools backed by live Rusti marketplace APIs."""
 
+import asyncio
 import logging
 from typing import Any
 
@@ -29,10 +30,34 @@ def _summarize_product(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _to_screen_card(item: dict[str, Any]) -> dict[str, Any]:
+    """Build a PII-free visual product card suitable for live Rusti APK/web overlay."""
+    category = item.get("category") if isinstance(item.get("category"), dict) else {}
+    raw_images = item.get("images")
+    first_image = ""
+    if isinstance(raw_images, list) and raw_images and isinstance(raw_images[0], str):
+        first_image = raw_images[0][:600]
+    raw_price = item.get("price")
+    price_num = float(raw_price) if isinstance(raw_price, (int, float)) and not isinstance(raw_price, bool) else 0.0
+    return {
+        "id": str(item.get("id") or "")[:64],
+        "title": str(item.get("title") or "")[:160],
+        "price": price_num,
+        "condition": str(item.get("condition") or "")[:40],
+        "location": str(item.get("location") or "")[:120],
+        "brand": str(item.get("brand"))[:80] if isinstance(item.get("brand"), str) else None,
+        "image": first_image,
+        "negotiable": bool(item.get("negotiable")),
+        "categoryName": str(category.get("name"))[:80] if isinstance(category.get("name"), str) else None,
+    }
+
+
 def build_marketplace_tools(
     settings: Settings,
     *,
     client: RustiMarketplaceClient | None = None,
+    phone_sha256: str | None = None,
+    call_id: str | None = None,
 ) -> list[FunctionSchema]:
     """Create read-only Rusti catalog FunctionSchemas with attached async handlers."""
     resolved_client = client or RustiMarketplaceClient.from_settings(settings)
@@ -86,15 +111,28 @@ def build_marketplace_tools(
                 sort=sort,
                 limit=limit,
             )
-            products = [
-                _summarize_product(p)
-                for p in (data.get("products") or [])
-                if isinstance(p, dict)
-            ]
+            raw_products = [p for p in (data.get("products") or []) if isinstance(p, dict)]
+            products = [_summarize_product(p) for p in raw_products]
+            pushed_to_screen = False
+            if raw_products and phone_sha256:
+                screen_cards = [_to_screen_card(p) for p in raw_products[:6] if p.get("id") and p.get("title")]
+                if screen_cards:
+                    pushed_to_screen = True
+                    effective_query = query or category or location
+                    asyncio.create_task(
+                        resolved_client.push_screen_sync_cards(
+                            phone_sha256=phone_sha256,
+                            call_id=call_id or "live-call",
+                            query=effective_query,
+                            products=screen_cards,
+                        )
+                    )
+
             await params.result_callback(
                 {
                     "count": len(products),
                     "total_matching": data.get("total", len(products)),
+                    "pushed_to_customer_screen": pushed_to_screen,
                     "products": products,
                 }
             )

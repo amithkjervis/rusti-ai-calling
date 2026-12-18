@@ -131,6 +131,7 @@ LIVE_MARKETPLACE_INSTRUCTIONS = """Live Rusti Marketplace Tools:
 - You are connected to the live Rusti marketplace catalog in read-only mode.
 - Whenever a caller asks about available categories, products, prices, brands, conditions, or locations, ALWAYS call `list_rusti_categories` or `search_rusti_products` to look up real listings.
 - Speak prices clearly in rupees, mention only the top 2 or 3 matching items at a time, and never invent products or prices that were not returned by the tools.
+- When `search_rusti_products` returns `pushed_to_customer_screen: true`, briefly let the caller know you have also opened those listings with photos on their Rusti app or website screen so they can view them while talking.
 - Never ask callers to speak their password aloud over voice. If a caller asks about personal order status or account-specific details while unverified on this voice call, politely explain that personal order lookups require verified account sign-in and offer to arrange a human callback."""
 
 BASE_SYSTEM_PROMPT = f"""{COMMON_VOICE_GUIDELINES}

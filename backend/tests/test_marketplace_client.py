@@ -201,3 +201,82 @@ def test_marketplace_tools_and_live_prompt() -> None:
     assert results[1]["products"][0]["title"] == "Sony Headphones"
     assert results[1]["products"][0]["price_inr"] == 7500
     assert results[1]["products"][0]["seller_name"] == "Ravi"
+
+
+def test_marketplace_tools_push_live_screen_sync_when_phone_hash_present() -> None:
+    """When phone_sha256 is attached to a call, product searches push visual cards to rustiapp."""
+    pushed_payloads: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/internal/assistant/screen-sync":
+            pushed_payloads.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"synced": True, "count": 1})
+        return httpx.Response(
+            200,
+            json={
+                "products": [
+                    {
+                        "id": "prod_bike_1",
+                        "title": "Royal Enfield Classic 350",
+                        "price": 125000,
+                        "condition": "Good",
+                        "location": "Bengaluru",
+                        "brand": "Royal Enfield",
+                        "images": ["https://res.cloudinary.com/demo/image/upload/sample.jpg"],
+                        "negotiable": True,
+                        "category": {"name": "Bikes"},
+                        "seller": {"name": "Karthik"},
+                    }
+                ],
+                "total": 1,
+            },
+        )
+
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        rusti_marketplace_base_url="https://rustiapp-production.up.railway.app",
+        rusti_assistant_api_key="test-key",
+    )
+    client = RustiMarketplaceClient(
+        base_url="https://rustiapp-production.up.railway.app",
+        api_key="test-key",
+        transport=httpx.MockTransport(handler),
+    )
+    phone_hash = "a" * 64
+    tools = build_marketplace_tools(
+        settings,
+        client=client,
+        phone_sha256=phone_hash,
+        call_id="cs_screen_sync_1",
+    )
+    search_tool = tools[1]
+    ctx = LLMContext(build_initial_messages("auto", live_marketplace_enabled=True), tools=ToolsSchema(standard_tools=tools))
+    results: list[dict] = []
+
+    async def _cb(payload: dict) -> None:
+        results.append(payload)
+
+    async def _run() -> None:
+        params = FunctionCallParams(
+            function_name=search_tool.name,
+            tool_call_id="tc-sync",
+            arguments={"query": "Royal Enfield", "location": "Bengaluru"},
+            llm=None,  # type: ignore[arg-type]
+            pipeline_worker=None,  # type: ignore[arg-type]
+            context=ctx,
+            result_callback=_cb,  # type: ignore[arg-type]
+        )
+        assert search_tool.handler is not None
+        await search_tool.handler(params)
+        await asyncio.sleep(0.05)
+
+    asyncio.run(_run())
+    assert results[0]["pushed_to_customer_screen"] is True
+    assert len(pushed_payloads) == 1
+    sync = pushed_payloads[0]
+    assert sync["phoneSha256"] == phone_hash
+    assert sync["callId"] == "cs_screen_sync_1"
+    assert sync["query"] == "Royal Enfield"
+    assert sync["products"][0]["id"] == "prod_bike_1"
+    assert sync["products"][0]["image"].startswith("https://")

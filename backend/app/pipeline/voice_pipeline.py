@@ -261,6 +261,7 @@ def _build_voice_worker(
     call_context_note: str | None = None,
     silence_hold_secs: float | None = None,
     include_greeting_prompt: bool = True,
+    phone_sha256: str | None = None,
 ) -> tuple[PipelineWorker, LLMContext]:
     """Assemble shared Sarvam STT/LLM/TTS + marketplace tools + turn strategies worker."""
     stt = create_stt_service(settings, language_code, sample_rate=audio_in_sample_rate)
@@ -275,7 +276,11 @@ def _build_voice_worker(
         include_greeting_prompt=include_greeting_prompt,
     )
     if live_marketplace:
-        tools = build_marketplace_tools(settings)
+        tools = build_marketplace_tools(
+            settings,
+            phone_sha256=phone_sha256,
+            call_id=session_id,
+        )
         context = LLMContext(initial_messages, tools=ToolsSchema(standard_tools=tools))
     else:
         context = LLMContext(initial_messages)
@@ -434,6 +439,7 @@ async def run_telephony_voice_bot(
     call_id: str | None = None,
     stream_started_event: asyncio.Event | None = None,
     call_context_note: str | None = None,
+    phone_sha256: str | None = None,
     on_call_summary: Callable[[str], None] | None = None,
 ) -> None:
     """Run the shared Rusti AI voice pipeline over a PSTN telephony WebSocket transport."""
@@ -453,6 +459,7 @@ async def run_telephony_voice_bot(
         call_context_note=call_context_note,
         silence_hold_secs=settings.telephony_end_of_turn_silence_secs,
         include_greeting_prompt=False,
+        phone_sha256=phone_sha256,
     )
 
     greeting_sent = False

@@ -379,6 +379,7 @@ async def teler_media_websocket(
 
     existing_call = call_store.get_call_by_provider_id(call_id) if call_id else None
     context_note = existing_call.context_note if existing_call is not None else None
+    phone_sha256 = existing_call.to_number_sha256 if existing_call is not None else None
 
     def _on_call_summary(summary_text: str) -> None:
         if call_id:
@@ -392,6 +393,7 @@ async def teler_media_websocket(
             call_id=call_id,
             stream_started_event=stream_started_event,
             call_context_note=context_note,
+            phone_sha256=phone_sha256,
             on_call_summary=_on_call_summary,
         )
     except ValueError as exc:
