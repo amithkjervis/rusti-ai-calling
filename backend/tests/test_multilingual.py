@@ -17,7 +17,11 @@ from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.transcriptions.language import Language
 from pipecat.workers.runner import WorkerRunner
 
-from app.agents.rusti_agent import build_initial_messages, resolve_language_config
+from app.agents.rusti_agent import (
+    build_initial_messages,
+    build_instant_greeting,
+    resolve_language_config,
+)
 from app.config import Settings
 from app.pipeline.voice_pipeline import (
     CallerLanguageSyncProcessor,
@@ -26,7 +30,7 @@ from app.pipeline.voice_pipeline import (
     detect_script_language,
 )
 from app.schemas.teler import SandboxOutboundCallRequest
-from app.services.voice_services import create_stt_service, create_tts_service
+from app.services.voice_services import create_llm_service, create_stt_service, create_tts_service
 
 
 class _FrameCollector(FrameProcessor):
@@ -153,4 +157,29 @@ def test_caller_language_sync_steers_llm_and_tts() -> None:
     assert "spoke Kannada" in prompt_snapshots[0]
     assert "spoke Hindi" in prompt_snapshots[1]
     assert "spoke English" in prompt_snapshots[2]
+
+
+def test_low_latency_telephony_defaults_and_instant_greeting() -> None:
+    """Verify fast-turn defaults: non-reasoning LLM, 0.45s PSTN hold, 12-char TTS buffer, instant greeting."""
+    settings = Settings(_env_file=None, app_env="test", sarvam_api_key="test-sarvam-key")
+    assert settings.llm_reasoning_effort == "none"
+    assert settings.llm_max_tokens == 180
+    assert settings.telephony_end_of_turn_silence_secs == 0.45
+    assert settings.sarvam_tts_min_buffer_size == 12
+    assert settings.end_of_turn_silence_secs == 1.35  # browser hold preserved
+
+    llm = create_llm_service(settings)
+    assert llm._settings.model == "sarvam-105b"
+    assert llm._settings.reasoning_effort == "none"
+    assert llm._settings.max_tokens == 180
+
+    glm_llm = create_llm_service(
+        Settings(_env_file=None, app_env="test", sarvam_api_key="test-sarvam-key", llm_model="glm5.3")
+    )
+    assert glm_llm._settings.reasoning_effort == "low"
+
+    greeting_reg = build_instant_greeting("auto", call_context_note="New customer registered on Rusti")
+    assert "Rusti" in greeting_reg
+    assert len(build_initial_messages("auto", include_greeting_prompt=False)) == 1
+
 

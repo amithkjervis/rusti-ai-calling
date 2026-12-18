@@ -54,15 +54,18 @@ class Settings(BaseSettings):
     sarvam_negative_frames_window: int | None = Field(default=None, ge=1)
     sarvam_tts_model: str = "bulbul:v3"
     sarvam_tts_voice: str = "shubh"
-    sarvam_tts_min_buffer_size: int = Field(default=30, ge=10, le=200)
+    sarvam_tts_min_buffer_size: int = Field(default=12, ge=10, le=200)
 
-    # Turn-taking & pause tolerance (1.2-1.5s natural-pause hold)
+    # Turn-taking & pause tolerance (1.2-1.5s browser hold; snappy 0.45s PSTN hold on top of Sarvam VAD)
     end_of_turn_silence_secs: float = Field(default=1.35, ge=0.2, le=5.0)
+    telephony_end_of_turn_silence_secs: float = Field(default=0.45, ge=0.1, le=3.0)
     user_turn_stop_timeout_secs: float = Field(default=6.0, ge=1.0, le=30.0)
 
     llm_provider: str | None = "sarvam"
     llm_api_key: SecretStr | None = None
     llm_model: str | None = None
+    llm_reasoning_effort: Literal["none", "low", "medium", "high", "max"] = "none"
+    llm_max_tokens: int = Field(default=180, ge=32, le=1024)
 
     exotel_account_sid: str | None = None
     exotel_api_key: SecretStr | None = None

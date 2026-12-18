@@ -13,6 +13,7 @@ from pipecat.frames.frames import (
     LLMRunFrame,
     TextFrame,
     TranscriptionFrame,
+    TTSSpeakFrame,
     TTSUpdateSettingsFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
@@ -32,7 +33,13 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketTransport
 from pipecat.workers.runner import WorkerRunner
 
-from app.agents import DEFAULT_LANGUAGE_CODE, build_initial_messages, build_marketplace_tools, resolve_language_config
+from app.agents import (
+    DEFAULT_LANGUAGE_CODE,
+    build_initial_messages,
+    build_instant_greeting,
+    build_marketplace_tools,
+    resolve_language_config,
+)
 from app.config import Settings
 from app.pipeline.turn_strategies import build_user_turn_strategies
 from app.services import create_llm_service, create_stt_service, create_tts_service
@@ -186,12 +193,14 @@ class MultilingualTTSSyncProcessor(FrameProcessor):
 def _summarize_conversation(context: LLMContext) -> str | None:
     """Build a concise conversation summary from non-system turns in LLMContext."""
     turns: list[str] = []
-    for msg in context.messages[2:]:  # skip initial system + synthetic greeting trigger
+    for msg in context.messages:
         if not isinstance(msg, dict):
             continue
         role = str(msg.get("role") or "")
         content = msg.get("content")
         if role not in ("user", "assistant") or not isinstance(content, str):
+            continue
+        if role == "user" and content.startswith("The call has just connected."):
             continue
         cleaned = " ".join(content.split())
         if cleaned:
@@ -213,6 +222,8 @@ def _build_voice_worker(
     audio_out_sample_rate: int,
     enable_rtvi: bool,
     call_context_note: str | None = None,
+    silence_hold_secs: float | None = None,
+    include_greeting_prompt: bool = True,
 ) -> tuple[PipelineWorker, LLMContext]:
     """Assemble shared Sarvam STT/LLM/TTS + marketplace tools + turn strategies worker."""
     stt = create_stt_service(settings, language_code, sample_rate=audio_in_sample_rate)
@@ -224,6 +235,7 @@ def _build_voice_worker(
         language_code,
         live_marketplace_enabled=live_marketplace,
         call_context_note=call_context_note,
+        include_greeting_prompt=include_greeting_prompt,
     )
     if live_marketplace:
         tools = build_marketplace_tools(settings)
@@ -231,11 +243,12 @@ def _build_voice_worker(
     else:
         context = LLMContext(initial_messages)
 
+    hold_secs = settings.end_of_turn_silence_secs if silence_hold_secs is None else silence_hold_secs
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(
             user_turn_strategies=build_user_turn_strategies(
-                silence_hold_secs=settings.end_of_turn_silence_secs,
+                silence_hold_secs=hold_secs,
                 enable_interruptions=True,
             ),
             user_turn_stop_timeout=settings.user_turn_stop_timeout_secs,
@@ -378,6 +391,10 @@ async def run_telephony_voice_bot(
 ) -> None:
     """Run the shared Rusti AI voice pipeline over a PSTN telephony WebSocket transport."""
     stream_rate = settings.teler_stream_sample_rate
+    instant_greeting = build_instant_greeting(
+        language_code,
+        call_context_note=call_context_note,
+    )
     worker, context = _build_voice_worker(
         transport=transport,
         settings=settings,
@@ -387,6 +404,8 @@ async def run_telephony_voice_bot(
         audio_out_sample_rate=stream_rate,
         enable_rtvi=False,
         call_context_note=call_context_note,
+        silence_hold_secs=settings.telephony_end_of_turn_silence_secs,
+        include_greeting_prompt=False,
     )
 
     greeting_sent = False
@@ -396,12 +415,12 @@ async def run_telephony_voice_bot(
         nonlocal greeting_sent
         if stream_started_event is not None:
             try:
-                await asyncio.wait_for(stream_started_event.wait(), timeout=1.5)
+                await asyncio.wait_for(stream_started_event.wait(), timeout=0.35)
             except asyncio.TimeoutError:
-                logger.debug("Proceeding with telephony greeting after 1.5s start wait (call_id=%s)", call_id)
+                logger.debug("Proceeding with telephony greeting after 0.35s start wait (call_id=%s)", call_id)
         if not greeting_sent:
             greeting_sent = True
-            await worker.queue_frames([LLMRunFrame()])
+            await worker.queue_frames([TTSSpeakFrame(instant_greeting, append_to_context=True)])
 
     @transport.event_handler("on_client_connected")
     async def on_client_connected(_transport, _websocket) -> None:

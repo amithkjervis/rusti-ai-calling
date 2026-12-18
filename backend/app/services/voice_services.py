@@ -1,5 +1,7 @@
 """Factory helpers for STT, LLM, and TTS Pipecat services."""
 
+from typing import Any
+
 from pipecat.services.google.llm import GoogleLLMService
 from pipecat.services.llm_service import LLMService
 from pipecat.services.openai.llm import OpenAILLMService
@@ -96,9 +98,18 @@ def create_llm_service(settings: Settings) -> LLMService:
     if provider == "sarvam":
         api_key = (settings.llm_api_key or settings.sarvam_api_key).get_secret_value()  # type: ignore[union-attr]
         model = settings.llm_model or "sarvam-105b"
+        effort = settings.llm_reasoning_effort
+        if model.startswith("glm") and effort == "none":
+            effort = "low"
+        llm_settings_kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": settings.llm_max_tokens,
+        }
+        if model in SarvamLLMService._REASONING_MODELS:
+            llm_settings_kwargs["reasoning_effort"] = effort
         return SarvamLLMService(
             api_key=api_key,
-            settings=SarvamLLMService.Settings(model=model),
+            settings=SarvamLLMService.Settings(**llm_settings_kwargs),
         )
 
     if provider == "openai":

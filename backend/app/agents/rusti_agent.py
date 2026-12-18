@@ -107,11 +107,43 @@ def resolve_language_config(language_code: str | None) -> LanguageConfig:
     return SUPPORTED_LANGUAGES[normalized]
 
 
+def build_instant_greeting(
+    language_code: str | None,
+    *,
+    call_context_note: str | None = None,
+) -> str:
+    """Build an immediate spoken greeting for zero-LLM-wait PSTN call pickup."""
+    lang = resolve_language_config(language_code)
+    note_lower = (call_context_note or "").strip().lower()
+
+    if lang.code == "hi-IN":
+        return "नमस्ते! मैं रुस्ती एआई असिस्टेंट बोल रहा हूँ। बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+    if lang.code == "kn-IN":
+        return "ನಮಸ್ಕಾರ! ನಾನು ರಸ್ಟಿ ಎಐ ಅಸಿಸ್ಟೆಂಟ್ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?"
+    if lang.code == AUTO_LANGUAGE_CODE:
+        if "registered" in note_lower:
+            return (
+                "Hello! Welcome to Rusti. This is the Rusti AI Assistant. "
+                "I can help you in English, Kannada, or Hindi — what are you looking for today?"
+            )
+        if "search" in note_lower or "interacted" in note_lower or "order" in note_lower:
+            return (
+                "Hello! This is the Rusti AI Assistant calling about your recent Rusti activity. "
+                "How can I help you in English, Kannada, or Hindi?"
+            )
+        return (
+            "Hello! This is the Rusti AI Assistant. "
+            "I can help you in English, Kannada, or Hindi — how can I assist you today?"
+        )
+    return "Hello! This is the Rusti AI Assistant. How can I help you today?"
+
+
 def build_initial_messages(
     language_code: str | None,
     *,
     live_marketplace_enabled: bool = False,
     call_context_note: str | None = None,
+    include_greeting_prompt: bool = True,
 ) -> list[dict[str, str]]:
     """Build initial LLM conversation context for the given language."""
     lang = resolve_language_config(language_code)
@@ -135,20 +167,17 @@ def build_initial_messages(
         f"Active call language: {lang.label} ({lang.code}).\n"
         f"{lang.response_instruction}"
     )
-    if lang.code == AUTO_LANGUAGE_CODE:
-        greeting_instruction = (
-            "The call has just connected. Introduce yourself briefly as the Rusti AI Assistant "
-            "and let the caller know in one short sentence that you can help in English, Kannada, or Hindi."
-        )
-    else:
-        greeting_instruction = (
-            f"The call has just connected. Introduce yourself briefly as the Rusti AI Assistant "
-            f"in {lang.label} and ask how you can help today."
-        )
-    return [
-        {"role": "system", "content": system_content},
-        {
-            "role": "user",
-            "content": greeting_instruction,
-        },
-    ]
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_content}]
+    if include_greeting_prompt:
+        if lang.code == AUTO_LANGUAGE_CODE:
+            greeting_instruction = (
+                "The call has just connected. Introduce yourself briefly as the Rusti AI Assistant "
+                "and let the caller know in one short sentence that you can help in English, Kannada, or Hindi."
+            )
+        else:
+            greeting_instruction = (
+                f"The call has just connected. Introduce yourself briefly as the Rusti AI Assistant "
+                f"in {lang.label} and ask how you can help today."
+            )
+        messages.append({"role": "user", "content": greeting_instruction})
+    return messages
