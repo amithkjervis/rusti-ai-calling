@@ -56,47 +56,83 @@ _LANGUAGE_SWITCH_DIRECTIVES: dict[Language, str] = {
         "CURRENT TURN LANGUAGE: The caller just spoke Hindi. "
         "Reply ONLY in natural, polite conversational Hindi using Devanagari script (हिन्दी)."
     ),
+    Language.ML_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke Malayalam. "
+        "Reply ONLY in natural, polite conversational Malayalam using Malayalam script (മലയാളം)."
+    ),
+    Language.TA_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke Tamil. "
+        "Reply ONLY in natural, polite conversational Tamil using Tamil script (தமிழ்)."
+    ),
+    Language.TE_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke Telugu. "
+        "Reply ONLY in natural, polite conversational Telugu using Telugu script (తెలుగు)."
+    ),
+    Language.PA_IN: (
+        "CURRENT TURN LANGUAGE: The caller just spoke Punjabi. "
+        "Reply ONLY in natural, polite conversational Punjabi using Gurmukhi script (ਪੰਜਾਬੀ)."
+    ),
     Language.EN_IN: (
         "CURRENT TURN LANGUAGE: The caller just spoke English. "
         "Reply ONLY in clear, natural conversational English."
     ),
 }
 
-_KANNADA_HINT_RE = re.compile(r"\bkannada\b", re.IGNORECASE)
-_HINDI_HINT_RE = re.compile(r"\bhindi\b", re.IGNORECASE)
-_ENGLISH_HINT_RE = re.compile(r"\benglish\b", re.IGNORECASE)
+_INDIC_LANGUAGES = frozenset(
+    {
+        Language.KN_IN,
+        Language.HI_IN,
+        Language.ML_IN,
+        Language.TA_IN,
+        Language.TE_IN,
+        Language.PA_IN,
+    }
+)
+_ALL_SUPPORTED_LANGUAGES = _INDIC_LANGUAGES | {Language.EN_IN}
+
+_LANGUAGE_HINTS: tuple[tuple[re.Pattern[str], Language], ...] = (
+    (re.compile(r"\bkannada\b", re.IGNORECASE), Language.KN_IN),
+    (re.compile(r"\bhindi\b", re.IGNORECASE), Language.HI_IN),
+    (re.compile(r"\bmalayalam\b", re.IGNORECASE), Language.ML_IN),
+    (re.compile(r"\btamil\b", re.IGNORECASE), Language.TA_IN),
+    (re.compile(r"\btelugu\b", re.IGNORECASE), Language.TE_IN),
+    (re.compile(r"\bpunjabi\b", re.IGNORECASE), Language.PA_IN),
+    (re.compile(r"\benglish\b", re.IGNORECASE), Language.EN_IN),
+)
 
 
 def detect_script_language(text: str) -> Language | None:
-    """Detect Kannada, Hindi (Devanagari), or English from Unicode characters in text."""
-    has_kannada = any("\u0c80" <= ch <= "\u0cff" for ch in text)
-    if has_kannada:
-        return Language.KN_IN
-    has_devanagari = any("\u0900" <= ch <= "\u097f" for ch in text)
-    if has_devanagari:
-        return Language.HI_IN
-    has_latin = any(("a" <= ch <= "z") or ("A" <= ch <= "Z") for ch in text)
-    if has_latin:
+    """Detect supported Indian scripts (KN/HI/ML/TA/TE/PA) or English from Unicode characters."""
+    for ch in text:
+        if "\u0c80" <= ch <= "\u0cff":
+            return Language.KN_IN
+        if "\u0900" <= ch <= "\u097f":
+            return Language.HI_IN
+        if "\u0d00" <= ch <= "\u0d7f":
+            return Language.ML_IN
+        if "\u0b80" <= ch <= "\u0bff":
+            return Language.TA_IN
+        if "\u0c00" <= ch <= "\u0c7f":
+            return Language.TE_IN
+        if "\u0a00" <= ch <= "\u0a7f":
+            return Language.PA_IN
+    if any(("a" <= ch <= "z") or ("A" <= ch <= "Z") for ch in text):
         return Language.EN_IN
     return None
 
 
 def detect_caller_language(frame: TranscriptionFrame) -> Language | None:
-    """Infer the caller's target language (KN_IN, HI_IN, or EN_IN) from STT frame."""
+    """Infer the caller's target language across supported Indian languages and English."""
     text = frame.text or ""
-    if any("\u0c80" <= ch <= "\u0cff" for ch in text):
-        return Language.KN_IN
-    if any("\u0900" <= ch <= "\u097f" for ch in text):
-        return Language.HI_IN
-    if _KANNADA_HINT_RE.search(text):
-        return Language.KN_IN
-    if _HINDI_HINT_RE.search(text):
-        return Language.HI_IN
-    if _ENGLISH_HINT_RE.search(text):
-        return Language.EN_IN
-    if frame.language in (Language.KN_IN, Language.HI_IN, Language.EN_IN):
+    script_lang = detect_script_language(text)
+    if script_lang in _INDIC_LANGUAGES:
+        return script_lang
+    for pattern, lang in _LANGUAGE_HINTS:
+        if pattern.search(text):
+            return lang
+    if frame.language in _ALL_SUPPORTED_LANGUAGES:
         return frame.language
-    return detect_script_language(text)
+    return script_lang
 
 
 class CallerLanguageSyncProcessor(FrameProcessor):
@@ -172,7 +208,7 @@ class MultilingualTTSSyncProcessor(FrameProcessor):
                 self._turn_indic_locked = False
             elif isinstance(frame, TextFrame) and frame.text:
                 detected = detect_script_language(frame.text)
-                if detected in (Language.KN_IN, Language.HI_IN):
+                if detected in _INDIC_LANGUAGES:
                     self._turn_indic_locked = True
                 elif detected == Language.EN_IN and self._turn_indic_locked:
                     # Keep Kannada/Hindi TTS active if an Indic sentence contains brand names like "HP".

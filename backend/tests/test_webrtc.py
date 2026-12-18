@@ -36,7 +36,7 @@ def test_voice_config_does_not_expose_keys() -> None:
     assert response.status_code == 200
     payload = response.json()
     codes = {lang["code"] for lang in payload["supported_languages"]}
-    assert codes == {"en-IN", "hi-IN", "kn-IN"}
+    assert codes == {"en-IN", "hi-IN", "kn-IN", "ml-IN", "ta-IN", "te-IN", "pa-IN"}
     assert payload["default_language"] == "en-IN"
     assert payload["voice_ready"] is True
     assert "secret-sarvam-key" not in response.text
@@ -61,9 +61,9 @@ def test_start_rejects_unsupported_language() -> None:
 
 
 def test_start_creates_session_for_supported_languages() -> None:
-    """POST /api/start should return sessionId and iceConfig for en-IN, hi-IN, and kn-IN."""
+    """POST /api/start should return sessionId and iceConfig for all supported languages."""
     client = _make_client(sarvam_key="test-key")
-    for code in ("en-IN", "hi-IN", "kn-IN"):
+    for code in ("en-IN", "hi-IN", "kn-IN", "ml-IN", "ta-IN", "te-IN", "pa-IN"):
         response = client.post("/api/start", json={"language": code})
         assert response.status_code == 200
         payload = response.json()
@@ -93,7 +93,7 @@ def test_voice_service_factories_instantiate_for_all_languages() -> None:
         llm_provider="sarvam",
         llm_model="sarvam-105b",
     )
-    for code in ("en-IN", "hi-IN", "kn-IN"):
+    for code in ("en-IN", "hi-IN", "kn-IN", "ml-IN", "ta-IN", "te-IN", "pa-IN"):
         stt = create_stt_service(settings, code)
         tts = create_tts_service(settings, code)
         assert stt is not None

@@ -183,3 +183,28 @@ def test_low_latency_telephony_defaults_and_instant_greeting() -> None:
     assert len(build_initial_messages("auto", include_greeting_prompt=False)) == 1
 
 
+def test_extended_indian_languages_detection_and_greetings() -> None:
+    """Verify Malayalam, Tamil, Telugu, and Punjabi detection, greetings, and TTS updates."""
+    assert detect_script_language("നമസ്കാരം") == Language.ML_IN
+    assert detect_script_language("வணக்கம்") == Language.TA_IN
+    assert detect_script_language("నమస్కారం") == Language.TE_IN
+    assert detect_script_language("ਸਤ ਸ੍ਰੀ ਅਕਾਲ") == Language.PA_IN
+
+    assert "റസ്റ്റി" in build_instant_greeting("ml-IN")
+    assert "ரஸ்டி" in build_instant_greeting("ta-IN")
+    assert "రస్టీ" in build_instant_greeting("te-IN")
+    assert "ਰਸਟੀ" in build_instant_greeting("pa-IN")
+
+    for code, expected_lang in (
+        ("ml-IN", Language.ML_IN),
+        ("ta-IN", Language.TA_IN),
+        ("te-IN", Language.TE_IN),
+        ("pa-IN", Language.PA_IN),
+    ):
+        cfg = resolve_language_config(code)
+        assert cfg.pipecat_language == expected_lang
+        frame = TranscriptionFrame(f"Please reply in {cfg.label}", "user", "2026-01-01T00:00:00Z", finalized=True)
+        assert detect_caller_language(frame) == expected_lang
+
+
+

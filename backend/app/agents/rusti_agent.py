@@ -49,8 +49,52 @@ SUPPORTED_LANGUAGES: dict[str, LanguageConfig] = {
         pipecat_language=Language.KN_IN,
         response_instruction=(
             "Start in natural, polite conversational Kannada (Kannada script). "
-            "If the caller speaks or asks for English or Hindi, immediately switch and respond "
-            "in their language (Kannada script for Kannada, Devanagari script for Hindi, or English)."
+            "If the caller speaks or asks for English, Hindi, Malayalam, Tamil, Telugu, or Punjabi, immediately switch "
+            "and respond in their language using its native script."
+        ),
+    ),
+    "ml-IN": LanguageConfig(
+        code="ml-IN",
+        label="Malayalam",
+        native_label="മലയാളം",
+        pipecat_language=Language.ML_IN,
+        response_instruction=(
+            "Start in natural, polite conversational Malayalam (Malayalam script). "
+            "If the caller speaks or asks for another supported Indian language or English, immediately switch "
+            "and respond in their language using its native script."
+        ),
+    ),
+    "ta-IN": LanguageConfig(
+        code="ta-IN",
+        label="Tamil",
+        native_label="தமிழ்",
+        pipecat_language=Language.TA_IN,
+        response_instruction=(
+            "Start in natural, polite conversational Tamil (Tamil script). "
+            "If the caller speaks or asks for another supported Indian language or English, immediately switch "
+            "and respond in their language using its native script."
+        ),
+    ),
+    "te-IN": LanguageConfig(
+        code="te-IN",
+        label="Telugu",
+        native_label="తెలుగు",
+        pipecat_language=Language.TE_IN,
+        response_instruction=(
+            "Start in natural, polite conversational Telugu (Telugu script). "
+            "If the caller speaks or asks for another supported Indian language or English, immediately switch "
+            "and respond in their language using its native script."
+        ),
+    ),
+    "pa-IN": LanguageConfig(
+        code="pa-IN",
+        label="Punjabi",
+        native_label="ਪੰਜਾਬੀ",
+        pipecat_language=Language.PA_IN,
+        response_instruction=(
+            "Start in natural, polite conversational Punjabi (Gurmukhi script). "
+            "If the caller speaks or asks for another supported Indian language or English, immediately switch "
+            "and respond in their language using its native script."
         ),
     ),
 }
@@ -59,14 +103,14 @@ AUTO_LANGUAGE_CODE = "auto"
 
 AUTO_LANGUAGE_CONFIG = LanguageConfig(
     code=AUTO_LANGUAGE_CODE,
-    label="English, Kannada, and Hindi",
-    native_label="Auto (EN / ಕನ್ನಡ / हिन्दी)",
+    label="English, Kannada, Hindi, Malayalam, Tamil, Telugu, and Punjabi",
+    native_label="Auto (EN / KN / HI / ML / TA / TE / PA)",
     pipecat_language=Language.EN_IN,
     response_instruction=(
-        "You are fluent in English, Kannada (ಕನ್ನಡ), and Hindi (हिन्दी). "
-        "Always reply in whichever language the caller speaks or requests: "
-        "use Kannada script (ಕನ್ನಡ) when they speak Kannada, Devanagari script (हिन्दी) when they speak Hindi, "
-        "and natural English when they speak English. Never mix Devanagari and Kannada scripts in the same sentence."
+        "You are fluent in English, Kannada (ಕನ್ನಡ), Hindi (हिन्दी), Malayalam (മലയാളം), "
+        "Tamil (தமிழ்), Telugu (తెలుగు), and Punjabi (ਪੰਜਾਬੀ). "
+        "Always reply in whichever language the caller speaks or requests using its native script "
+        "(or English for English). Never mix multiple Indic scripts in the same sentence."
     ),
     auto_detect_stt=True,
 )
@@ -120,20 +164,28 @@ def build_instant_greeting(
         return "नमस्ते! मैं रुस्ती एआई असिस्टेंट बोल रहा हूँ। बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
     if lang.code == "kn-IN":
         return "ನಮಸ್ಕಾರ! ನಾನು ರಸ್ಟಿ ಎಐ ಅಸಿಸ್ಟೆಂಟ್ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?"
+    if lang.code == "ml-IN":
+        return "നമസ്കാരം! ഞാൻ റസ്റ്റി എഐ അസിസ്റ്റന്റാണ്. ഞാൻ നിങ്ങളെ എങ്ങനെ സഹായിക്കാം?"
+    if lang.code == "ta-IN":
+        return "வணக்கம்! நான் ரஸ்டி ஏஐ உதவியாளர் பேசுகிறேன். நான் உங்களுக்கு எப்படி உதவலாம்?"
+    if lang.code == "te-IN":
+        return "నమస్కారం! నేను రస్టీ ఏఐ అసిస్టెంట్‌ని. నేను మీకు ఎలా సహాయం చేయగలను?"
+    if lang.code == "pa-IN":
+        return "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਰਸਟੀ ਏਆਈ ਅਸਿਸਟੈਂਟ ਬੋਲ ਰਿਹਾ ਹਾਂ। ਮੈਂ ਤੁਹਾਡੀ ਕੀ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?"
     if lang.code == AUTO_LANGUAGE_CODE:
         if "registered" in note_lower:
             return (
                 "Hello! Welcome to Rusti. This is the Rusti AI Assistant. "
-                "I can help you in English, Kannada, or Hindi — what are you looking for today?"
+                "You can speak to me in English or your preferred Indian language — what are you looking for today?"
             )
         if "search" in note_lower or "interacted" in note_lower or "order" in note_lower:
             return (
                 "Hello! This is the Rusti AI Assistant calling about your recent Rusti activity. "
-                "How can I help you in English, Kannada, or Hindi?"
+                "How can I help you today?"
             )
         return (
             "Hello! This is the Rusti AI Assistant. "
-            "I can help you in English, Kannada, or Hindi — how can I assist you today?"
+            "You can speak in English, Kannada, Hindi, Malayalam, Tamil, Telugu, or Punjabi — how can I assist you?"
         )
     return "Hello! This is the Rusti AI Assistant. How can I help you today?"
 

@@ -45,10 +45,14 @@ import type {
 type DashboardTab = "calls" | "scheduled" | "events" | "optouts";
 
 const LANGUAGE_CHOICES = [
-  { code: "auto", label: "Auto (English / Kannada / Hindi)" },
+  { code: "auto", label: "Auto (EN / KN / HI / ML / TA / TE / PA)" },
   { code: "en-IN", label: "English (India)" },
   { code: "kn-IN", label: "Kannada (ಕನ್ನಡ)" },
   { code: "hi-IN", label: "Hindi (हिन्दी)" },
+  { code: "ml-IN", label: "Malayalam (മലയാളം)" },
+  { code: "ta-IN", label: "Tamil (தமிழ்)" },
+  { code: "te-IN", label: "Telugu (తెలుగు)" },
+  { code: "pa-IN", label: "Punjabi (ਪੰਜਾਬੀ)" },
 ];
 
 function formatDateTime(iso: string | null | undefined): string {

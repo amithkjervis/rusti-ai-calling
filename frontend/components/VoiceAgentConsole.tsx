@@ -32,6 +32,10 @@ const FALLBACK_LANGUAGES: LanguageOption[] = [
   { code: "en-IN", label: "English", native_label: "English (India)" },
   { code: "hi-IN", label: "Hindi", native_label: "हिन्दी" },
   { code: "kn-IN", label: "Kannada", native_label: "ಕನ್ನಡ" },
+  { code: "ml-IN", label: "Malayalam", native_label: "മലയാളം" },
+  { code: "ta-IN", label: "Tamil", native_label: "தமிழ்" },
+  { code: "te-IN", label: "Telugu", native_label: "తెలుగు" },
+  { code: "pa-IN", label: "Punjabi", native_label: "ਪੰਜਾਬੀ" },
 ];
 
 const CONNECTION_LABELS: Record<ConnectionState, string> = {
@@ -79,7 +83,7 @@ export function VoiceAgentConsole() {
       return base;
     }
     return [
-      { code: "auto", label: "Auto Switch", native_label: "EN / ಕನ್ನಡ / हिन्दी" },
+      { code: "auto", label: "Auto Switch", native_label: "EN / KN / HI / ML / TA / TE / PA" },
       ...base,
     ];
   }, [voiceConfig]);
