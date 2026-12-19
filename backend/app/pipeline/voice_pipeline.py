@@ -41,6 +41,7 @@ from app.agents import (
     resolve_language_config,
 )
 from app.config import Settings
+from app.pipeline.barge_in import CallerBargeInProcessor
 from app.pipeline.turn_strategies import build_user_turn_strategies
 from app.pipeline.voice_gender import CallerGenderVoiceSyncProcessor
 from app.services import create_llm_service, create_stt_service, create_tts_service
@@ -263,9 +264,16 @@ def _build_voice_worker(
     include_greeting_prompt: bool = True,
     phone_sha256: str | None = None,
     caller_phone: str | None = None,
-) -> tuple[PipelineWorker, LLMContext]:
+    enable_local_barge_in: bool = False,
+    high_vad_sensitivity: bool | None = None,
+) -> tuple[PipelineWorker, LLMContext, object]:
     """Assemble shared Sarvam STT/LLM/TTS + marketplace tools + turn strategies worker."""
-    stt = create_stt_service(settings, language_code, sample_rate=audio_in_sample_rate)
+    stt = create_stt_service(
+        settings,
+        language_code,
+        sample_rate=audio_in_sample_rate,
+        high_vad_sensitivity=high_vad_sensitivity,
+    )
     llm = create_llm_service(settings)
     tts = create_tts_service(settings, language_code, sample_rate=audio_out_sample_rate)
 
@@ -315,10 +323,19 @@ def _build_voice_worker(
         if settings.auto_opposite_gender_voice
         else None
     )
+    barge_in_guard = (
+        CallerBargeInProcessor(
+            min_rms_threshold=settings.telephony_barge_in_rms_threshold,
+            min_speech_windows=settings.telephony_barge_in_min_speech_frames,
+        )
+        if enable_local_barge_in and settings.telephony_local_barge_in_enabled
+        else None
+    )
 
     pipeline = Pipeline(
         [
             transport.input(),
+            *([barge_in_guard] if barge_in_guard is not None else []),
             *([gender_voice_sync] if gender_voice_sync is not None else []),
             stt,
             caller_language_sync,
@@ -355,7 +372,7 @@ def _build_voice_worker(
         conversation_id=session_id,
         rtvi_observer_params=rtvi_params,
     )
-    return worker, context
+    return worker, context, tts
 
 
 async def run_voice_bot(
@@ -375,7 +392,7 @@ async def run_voice_bot(
         ),
     )
 
-    worker, _ctx = _build_voice_worker(
+    worker, _ctx, _tts = _build_voice_worker(
         transport=transport,
         settings=settings,
         language_code=language_code,
@@ -452,7 +469,7 @@ async def run_telephony_voice_bot(
         language_code,
         call_context_note=call_context_note,
     )
-    worker, context = _build_voice_worker(
+    worker, context, tts = _build_voice_worker(
         transport=transport,
         settings=settings,
         language_code=language_code,
@@ -465,18 +482,42 @@ async def run_telephony_voice_bot(
         include_greeting_prompt=False,
         phone_sha256=phone_sha256,
         caller_phone=caller_phone,
+        enable_local_barge_in=True,
+        high_vad_sensitivity=settings.telephony_high_vad_sensitivity,
     )
 
     greeting_sent = False
     greeting_task: asyncio.Task[None] | None = None
+    prewarm_task: asyncio.Task[None] | None = None
+
+    async def _prewarm_tts() -> None:
+        connect_fn = getattr(tts, "_connect", None)
+        if callable(connect_fn):
+            try:
+                await asyncio.wait_for(connect_fn(), timeout=1.5)
+            except Exception as exc:
+                logger.debug("TTS prewarm skipped/failed (call_id=%s): %s", call_id, exc)
+
+    @worker.event_handler("on_pipeline_started")
+    async def on_pipeline_started(_worker, _frame) -> None:
+        nonlocal prewarm_task
+        if prewarm_task is None:
+            prewarm_task = asyncio.create_task(_prewarm_tts())
 
     async def _send_greeting_when_ready() -> None:
-        nonlocal greeting_sent
+        nonlocal greeting_sent, prewarm_task
+        if prewarm_task is None:
+            prewarm_task = asyncio.create_task(_prewarm_tts())
         if stream_started_event is not None:
             try:
-                await asyncio.wait_for(stream_started_event.wait(), timeout=0.35)
+                await asyncio.wait_for(stream_started_event.wait(), timeout=0.15)
             except asyncio.TimeoutError:
-                logger.debug("Proceeding with telephony greeting after 0.35s start wait (call_id=%s)", call_id)
+                logger.debug("Proceeding with telephony greeting after 0.15s start wait (call_id=%s)", call_id)
+        if prewarm_task is not None and not prewarm_task.done():
+            try:
+                await asyncio.wait_for(prewarm_task, timeout=1.5)
+            except Exception:
+                pass
         if not greeting_sent:
             greeting_sent = True
             await worker.queue_frames([TTSSpeakFrame(instant_greeting, append_to_context=True)])
@@ -522,6 +563,8 @@ async def run_telephony_voice_bot(
     finally:
         if greeting_task and not greeting_task.done():
             greeting_task.cancel()
+        if prewarm_task and not prewarm_task.done():
+            prewarm_task.cancel()
         if on_call_summary is not None:
             summary = _summarize_conversation(context)
             if summary:

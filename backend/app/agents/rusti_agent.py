@@ -163,38 +163,26 @@ def build_instant_greeting(
     note_lower = (call_context_note or "").strip().lower()
 
     if lang.code == "hi-IN":
-        return "नमस्ते! मैं रुस्ती एआई असिस्टेंट बोल रहा हूँ। बताइए, मैं आपकी क्या मदद कर सकता हूँ?"
+        return "नमस्ते! मैं रुस्ती एआई असिस्टेंट हूँ। बताइए, क्या मदद करूँ?"
     if lang.code == "kn-IN":
-        return "ನಮಸ್ಕಾರ! ನಾನು ರಸ್ಟಿ ಎಐ ಅಸಿಸ್ಟೆಂಟ್ ಮಾತನಾಡುತ್ತಿದ್ದೇನೆ. ನಾನು ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?"
+        return "ನಮಸ್ಕಾರ! ನಾನು ರಸ್ಟಿ ಎಐ ಅಸಿಸ್ಟೆಂಟ್. ನಿಮಗೆ ಹೇಗೆ ಸಹಾಯ ಮಾಡಲಿ?"
     if lang.code == "ml-IN":
-        return "നമസ്കാരം! ഞാൻ റസ്റ്റി എഐ അസിസ്റ്റന്റാണ്. ഞാൻ നിങ്ങളെ എങ്ങനെ സഹായിക്കാം?"
+        return "നമസ്കാരം! ഞാൻ റസ്റ്റി എഐ അസിസ്റ്റന്റാണ്. എങ്ങനെ സഹായിക്കാം?"
     if lang.code == "ta-IN":
-        return "வணக்கம்! நான் ரஸ்டி ஏஐ உதவியாளர் பேசுகிறேன். நான் உங்களுக்கு எப்படி உதவலாம்?"
+        return "வணக்கம்! நான் ரஸ்டி ஏஐ உதவியாளர். எப்படி உதவலாம்?"
     if lang.code == "te-IN":
-        return "నమస్కారం! నేను రస్టీ ఏఐ అసిస్టెంట్‌ని. నేను మీకు ఎలా సహాయం చేయగలను?"
+        return "నమస్కారం! నేను రస్టీ ఏఐ అసిస్టెంట్‌ని. ఎలా సహాయం చేయగలను?"
     if lang.code == "pa-IN":
-        return "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਰਸਟੀ ਏਆਈ ਅਸਿਸਟੈਂਟ ਬੋਲ ਰਿਹਾ ਹਾਂ। ਮੈਂ ਤੁਹਾਡੀ ਕੀ ਮਦਦ ਕਰ ਸਕਦਾ ਹਾਂ?"
+        return "ਸਤ ਸ੍ਰੀ ਅਕਾਲ! ਮੈਂ ਰਸਟੀ ਏਆਈ ਅਸਿਸਟੈਂਟ ਹਾਂ। ਕੀ ਮਦਦ ਕਰਾਂ?"
     if lang.code == AUTO_LANGUAGE_CODE:
         if "deal alert match" in note_lower or "price drop" in note_lower:
-            return (
-                "Hello! This is the Rusti AI Assistant calling with a price drop and deal alert match "
-                "you asked us to watch. Let me share the listing details with you!"
-            )
+            return "Hello! Rusti AI calling about your saved deal alert match!"
         if "registered" in note_lower:
-            return (
-                "Hello! Welcome to Rusti. This is the Rusti AI Assistant. "
-                "You can speak to me in English or your preferred Indian language — what are you looking for today?"
-            )
+            return "Hello! Welcome to Rusti! How can I help you?"
         if "search" in note_lower or "interacted" in note_lower or "order" in note_lower:
-            return (
-                "Hello! This is the Rusti AI Assistant calling about your recent Rusti activity. "
-                "How can I help you today?"
-            )
-        return (
-            "Hello! This is the Rusti AI Assistant. "
-            "You can speak in English, Kannada, Hindi, Malayalam, Tamil, Telugu, or Punjabi — how can I assist you?"
-        )
-    return "Hello! This is the Rusti AI Assistant. How can I help you today?"
+            return "Hello! Rusti AI calling about your activity. How can I help?"
+        return "Hello! Rusti AI Assistant here. How can I help?"
+    return "Hello! Rusti AI Assistant here. How can I help?"
 
 
 def build_initial_messages(

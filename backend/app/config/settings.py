@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     sarvam_api_key: SecretStr | None = None
     sarvam_stt_model: str = "saaras:v4"
     sarvam_high_vad_sensitivity: bool = False
+    telephony_high_vad_sensitivity: bool = True
+    sarvam_interrupt_min_speech_frames: int = Field(default=2, ge=1, le=20)
+    sarvam_min_speech_frames: int = Field(default=2, ge=1, le=20)
+    sarvam_positive_speech_threshold: float = Field(default=0.40, ge=0.1, le=0.95)
     sarvam_negative_frames_count: int | None = Field(default=None, ge=1)
     sarvam_negative_frames_window: int | None = Field(default=None, ge=1)
     sarvam_tts_model: str = "bulbul:v3"
@@ -58,6 +62,9 @@ class Settings(BaseSettings):
     sarvam_tts_female_voice: str = "priya"
     auto_opposite_gender_voice: bool = True
     sarvam_tts_min_buffer_size: int = Field(default=12, ge=10, le=200)
+    telephony_local_barge_in_enabled: bool = True
+    telephony_barge_in_rms_threshold: float = Field(default=950.0, ge=200.0, le=10000.0)
+    telephony_barge_in_min_speech_frames: int = Field(default=3, ge=1, le=20)
 
     # Turn-taking & pause tolerance (1.2-1.5s browser hold; snappy 0.45s PSTN hold on top of Sarvam VAD)
     end_of_turn_silence_secs: float = Field(default=1.35, ge=0.2, le=5.0)
@@ -100,7 +107,7 @@ class Settings(BaseSettings):
     teler_sandbox_verified_to_number: str | None = None
     teler_stream_sample_rate: int = Field(default=16000)
     teler_outbound_sample_rate: int = Field(default=8000)
-    teler_chunk_size_ms: int = Field(default=400, ge=20, le=2000)
+    teler_chunk_size_ms: int = Field(default=100, ge=20, le=2000)
     teler_webhook_tolerance_secs: int = Field(default=300, ge=30, le=3600)
 
     # Phase 5 / 7: Admin Dashboard & Scheduled Calling Controls (server-side only)

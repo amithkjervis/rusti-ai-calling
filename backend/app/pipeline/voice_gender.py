@@ -13,6 +13,7 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     Frame,
     InputAudioRawFrame,
+    InterruptionFrame,
     TTSUpdateSettingsFrame,
 )
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
@@ -146,6 +147,10 @@ class CallerGenderVoiceSyncProcessor(FrameProcessor):
         elif isinstance(frame, BotStoppedSpeakingFrame):
             self._bot_speaking = False
             self._bot_stopped_at = time.monotonic()
+            self._clear_audio_buffers()
+        elif isinstance(frame, InterruptionFrame):
+            self._bot_speaking = False
+            self._bot_stopped_at = None
             self._clear_audio_buffers()
         elif direction == FrameDirection.DOWNSTREAM and isinstance(frame, InputAudioRawFrame):
             in_echo_cooldown = (

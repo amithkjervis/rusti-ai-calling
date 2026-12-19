@@ -588,7 +588,7 @@ def test_sandbox_call_guards_idempotency_limits_and_secret_free_logs(
 def test_teler_app_association_nested_status_and_chunk_size_validation(tmp_path: Path) -> None:
     """Verify nested status payloads, voice_app_id checks, and chunk_size % 20 validation."""
     default_settings = Settings(_env_file=None, app_env="test")
-    assert default_settings.teler_chunk_size_ms == 400
+    assert default_settings.teler_chunk_size_ms == 100
     assert default_settings.teler_stream_sample_rate == 16000
     assert default_settings.teler_outbound_sample_rate == 8000
     assert default_settings.voice_input_sample_rate == 16000

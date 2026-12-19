@@ -46,17 +46,27 @@ def create_stt_service(
     language_code: str,
     *,
     sample_rate: int | None = None,
+    high_vad_sensitivity: bool | None = None,
 ) -> SarvamSTTService:
     """Create a configured Sarvam STT service with server-side VAD signals."""
     if not settings.sarvam_api_key:
         raise VoiceConfigurationError("SARVAM_API_KEY is required for Sarvam STT.")
 
     lang = resolve_language_config(language_code)
+    resolved_high_vad = (
+        settings.sarvam_high_vad_sensitivity
+        if high_vad_sensitivity is None
+        else high_vad_sensitivity
+    )
     stt_settings = SarvamSTTService.Settings(
         model=settings.sarvam_stt_model,
         language=None if lang.auto_detect_stt else lang.pipecat_language,
         vad_signals=True,
-        high_vad_sensitivity=settings.sarvam_high_vad_sensitivity,
+        high_vad_sensitivity=resolved_high_vad,
+        positive_speech_threshold=settings.sarvam_positive_speech_threshold,
+        min_speech_frames=settings.sarvam_min_speech_frames,
+        first_turn_min_speech_frames=settings.sarvam_min_speech_frames,
+        interrupt_min_speech_frames=settings.sarvam_interrupt_min_speech_frames,
         negative_frames_count=settings.sarvam_negative_frames_count,
         negative_frames_window=settings.sarvam_negative_frames_window,
     )

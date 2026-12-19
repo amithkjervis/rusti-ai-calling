@@ -73,7 +73,7 @@ def test_teler_settings_frejun_fallback_and_readiness(monkeypatch) -> None:
     assert partial_settings.teler_api_key is not None
     assert partial_settings.teler_api_key.get_secret_value() == "test-frejun-key-do-not-print"
     assert partial_settings.teler_stream_sample_rate == 16000
-    assert partial_settings.teler_chunk_size_ms == 400
+    assert partial_settings.teler_chunk_size_ms == 100
     assert partial_settings.has_teler_telephony is False
 
     partial_client = TestClient(create_app(settings=partial_settings))
